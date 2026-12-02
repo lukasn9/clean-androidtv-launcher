@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 16:9 TV banner: the icon mark centred on a dark gradient. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size android:width="320dp" android:height="180dp" />
+            <gradient android:angle="270" android:startColor="#2C2C2E" android:endColor="#000000" />
+        </shape>
+    </item>
+    <item android:drawable="@drawable/ic_launcher" android:gravity="center" android:width="96dp" android:height="96dp" />
+</layer-list>
