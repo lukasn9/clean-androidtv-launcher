@@ -18,8 +18,12 @@ sealed class Wallpaper(val id: String, val name: String) {
     /** Diagonal gradient from top-left to bottom-right. */
     class Gradient(id: String, name: String, val colors: List<Color>) : Wallpaper(id, name)
 
-    /** A photo from `assets/backgrounds/<category>/`. Drawn centre-cropped to fill the screen, whatever its shape. */
-    class Image(id: String, name: String, val asset: String) : Wallpaper(id, name)
+    /**
+     * A photo from `assets/backgrounds/<category>/`. Drawn centre-cropped to fill the screen, whatever its shape.
+     * Photos have no name: they're picked by their thumbnail.
+     * [thumb] is its small pre-made copy in `<category>/thumbs/` (made by scripts/images.sh), if there is one.
+     */
+    class Image(id: String, val asset: String, val thumb: String? = null) : Wallpaper(id, "")
 
     /** Brush sized to [width]×[height] px. For an image, the dark fill shown until it has loaded. */
     fun brush(width: Float, height: Float): Brush = when (this) {
@@ -68,11 +72,13 @@ object Backgrounds {
     fun scan(context: Context) {
         val assets = context.assets
         imageCategories = assets.list(ASSET_DIR).orEmpty().sorted().mapNotNull { folder ->
-            val images = assets.list("$ASSET_DIR/$folder").orEmpty().sorted()
+            val files = assets.list("$ASSET_DIR/$folder").orEmpty().sorted()
                 .filter { it.substringAfterLast('.').lowercase() in ImageExtensions }
-                .map { file ->
-                    Wallpaper.Image("img:$folder/$file", displayName(file.substringBeforeLast('.')), "$ASSET_DIR/$folder/$file")
-                }
+            val thumbs = assets.list("$ASSET_DIR/$folder/thumbs").orEmpty().toSet()
+            val images = files.map { file ->
+                val thumb = "${file.substringBeforeLast('.')}.jpg".takeIf { it in thumbs }?.let { "$ASSET_DIR/$folder/thumbs/$it" }
+                Wallpaper.Image("img:$folder/$file", "$ASSET_DIR/$folder/$file", thumb)
+            }
             if (images.isEmpty()) null else ImageCategory(displayName(folder), images)
         }
     }
@@ -107,11 +113,16 @@ object WallpaperImages {
 
     fun peekThumb(image: Wallpaper.Image): ImageBitmap? = thumbs.get(image.asset)
 
-    /** Blocking: call off the main thread. */
+    /** Blocking: call off the main thread. Uses the pre-made thumbnail; decoding the full photo is the fallback. */
     fun thumb(context: Context, image: Wallpaper.Image): ImageBitmap? {
         thumbs.get(image.asset)?.let { return it }
-        return decode(context, image.asset, 160, 90)?.also { thumbs.put(image.asset, it) }
+        val bitmap = image.thumb?.let { decode(context, it, ThumbWidth, ThumbHeight) }
+            ?: decode(context, image.asset, ThumbWidth, ThumbHeight)
+        return bitmap?.also { thumbs.put(image.asset, it) }
     }
+
+    private const val ThumbWidth = 160
+    private const val ThumbHeight = 90
 
     /** Decodes at the smallest power-of-two size that still covers [width]×[height]; cropping happens when drawn. */
     private fun decode(context: Context, asset: String, width: Int, height: Int): ImageBitmap? = runCatching {

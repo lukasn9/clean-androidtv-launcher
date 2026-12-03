@@ -2,4 +2,5 @@
     <string name="app_name">Clean Launcher</string>
     <string name="remote_keys_label">Clean Launcher remote keys</string>
     <string name="remote_keys_description">Lets Clean Launcher open its navbar when you hold Home, and its settings when you press the Settings key on the remote. It reads no screen content.</string>
+    <string name="photo_dream_label">Clean Launcher Photos</string>
 </resources>

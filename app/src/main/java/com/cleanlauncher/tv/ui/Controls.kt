@@ -31,6 +31,21 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import com.cleanlauncher.tv.AppEntry
@@ -211,25 +226,66 @@ fun CircleIconButton(@DrawableRes icon: Int, onClick: () -> Unit, modifier: Modi
     }
 }
 
-/** Compact capsule button with an icon and text (settings "Android Settings"). */
+/** Capsule button with text and an icon (settings "All Settings"); [compact] for a small secondary one. */
 @Composable
-fun CapsuleButton(text: String, @DrawableRes icon: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun CapsuleButton(text: String, @DrawableRes icon: Int, onClick: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier
-            .height(40.dp)
+            .height(if (compact) 30.dp else 40.dp)
             .onFocusChanged { focused = it.isFocused }
             .onSelect(onClick)
             .focusable()
             .clip(RoundedCornerShape(20.dp))
             .background(if (focused) Color.White else Color.White.copy(alpha = 0.12f))
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = if (compact) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
     ) {
         val c = if (focused) Color.Black else Color.White
-        Label(text, 14.sp, color = c, weight = FontWeight.Medium)
-        Image(painterResource(icon), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(c))
+        Label(text, if (compact) 12.sp else 14.sp, color = c, weight = FontWeight.Medium)
+        Image(painterResource(icon), null, Modifier.size(if (compact) 12.dp else 16.dp), colorFilter = ColorFilter.tint(c))
+    }
+}
+
+/**
+ * A settings row with a level bar (volume): Left/Right change it by one step while the row is focused.
+ * [onChange] gets the new level, clamped to 0..[max].
+ */
+@Composable
+fun SliderRow(title: String, value: Int, max: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val current by rememberUpdatedState(value)
+    val fraction by animateFloatAsState(if (max > 0) value.toFloat() / max else 0f, tween(120), label = "slider")
+    val content = if (focused) Color.Black else Palette.TextPrimary
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { ev ->
+                val step = when (ev.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> return@onPreviewKeyEvent false }
+                if (ev.type == KeyEventType.KeyDown) onChange((current + step).coerceIn(0, max))
+                true // the arrows adjust; they never move focus out of the row
+            }
+            .focusable()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (focused) Color.White else Color.Transparent)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(title, 16.sp, color = content, weight = FontWeight.Medium)
+        Spacer(Modifier.width(18.dp))
+        Box(
+            Modifier
+                .weight(1f)
+                .height(6.dp)
+                .clip(CircleShape)
+                .background(if (focused) Color.Black.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.2f)),
+        ) {
+            Box(Modifier.fillMaxWidth(fraction).height(6.dp).clip(CircleShape).background(if (focused) Color.Black else Color.White))
+        }
+        Label("$value", 14.sp, Modifier.padding(start = 12.dp).width(26.dp), color = if (focused) Color.Black.copy(alpha = 0.55f) else Palette.TextSecondary)
     }
 }
 
@@ -247,4 +303,77 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun Hairline(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().padding(horizontal = 10.dp).height(1.dp).background(Color.White.copy(alpha = 0.12f)))
+}
+
+/**
+ * A settings row that opens a short list of choices right under it. OK on a choice selects it and folds the list;
+ * Back, or moving focus to another row, folds it too.
+ */
+@Composable
+fun <T> DropdownRow(
+    title: String,
+    options: List<T>,
+    selected: T,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    var open by remember { mutableStateOf(false) }
+    val header = remember { FocusRequester() }
+    val current = remember { FocusRequester() }
+    // Which of our rows hold focus (-1 = header). Focus hops between rows in two steps (old row loses it, new row
+    // gains it), so "nothing focused" is only trusted once it lasts a moment.
+    val focusedRows = remember { mutableStateMapOf<Int, Boolean>() }
+    val anyFocused = focusedRows.values.any { it }
+    fun Modifier.track(id: Int) = onFocusChanged { focusedRows[id] = it.isFocused }
+    fun fold() {
+        open = false
+        runCatching { header.requestFocus() }
+    }
+    val turn by animateFloatAsState(if (open) -90f else 90f, tween(180), label = "dropdownChevron")
+
+    Column(
+        Modifier.onPreviewKeyEvent {
+            if (open && it.key == Key.Back) { if (it.type == KeyEventType.KeyUp) fold(); true } else false
+        },
+    ) {
+        PillRow(
+            title,
+            { open = !open },
+            modifier.focusRequester(header).track(-1),
+            trailingText = optionLabel(selected),
+            trailing = { focused ->
+                Image(
+                    painterResource(R.drawable.ic_chevron), null,
+                    Modifier.size(16.dp).rotate(turn),
+                    colorFilter = ColorFilter.tint(if (focused) Color.Black.copy(alpha = 0.55f) else Palette.TextSecondary),
+                )
+            },
+            enabled = enabled,
+        )
+        AnimatedVisibility(open, enter = expandVertically(tween(180)) + fadeIn(), exit = shrinkVertically(tween(160)) + fadeOut()) {
+            Column(
+                Modifier
+                    .padding(start = 18.dp, top = 2.dp, bottom = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.06f)),
+            ) {
+                options.forEachIndexed { i, option ->
+                    PillRow(
+                        optionLabel(option),
+                        { onSelect(option); fold() },
+                        (if (option == selected) Modifier.focusRequester(current) else Modifier).track(i),
+                        trailingIcon = if (option == selected) R.drawable.ic_check else null,
+                    )
+                }
+            }
+        }
+    }
+    LaunchedEffect(open) {
+        if (open) { withFrameNanos { }; runCatching { current.requestFocus() } }
+    }
+    LaunchedEffect(open, anyFocused) {
+        if (open && !anyFocused) { delay(150); open = false }
+    }
 }

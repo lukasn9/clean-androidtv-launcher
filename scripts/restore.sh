@@ -4,8 +4,8 @@
 #        scripts/restore.sh <pkg>...   (restore specific packages)
 set -uo pipefail
 
-ADB="${ADB:-$(command -v adb || echo "$HOME/Library/Android/sdk/platform-tools/adb")}"
-export ANDROID_SERIAL="${ANDROID_SERIAL:-${TV_SERIAL:-mitv.home:5555}}"
+source "$(dirname "$0")/lib.sh"
+use_tv
 
 # Pull the lists from debloat.sh so the two never drift apart.
 eval "$(sed -n '/^REMOVE=(/,/^)/p;/^NO_BACKGROUND=(/,/^)/p' "$(dirname "$0")/debloat.sh")"

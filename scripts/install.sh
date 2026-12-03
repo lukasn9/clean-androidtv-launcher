@@ -3,13 +3,12 @@
 # Usage: scripts/install.sh              build + install + open
 #        scripts/install.sh --set-home   also make it the default home screen
 #        scripts/install.sh --stock-home switch the home screen back to Google TV
-#        scripts/install.sh --enable-keys  turn on the remote-key service (hold Home = navbar, Settings key = settings)
+#        scripts/install.sh --enable-keys  turn on the remote-key service (hold Home = navbar, Settings key = settings, Input key = inputs)
+#        scripts/install.sh --grant-settings  let launcher Settings change Android settings (screensaver, power, time...)
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ADB="${ADB:-$(command -v adb || echo "$HOME/Library/Android/sdk/platform-tools/adb")}"
-export ANDROID_SERIAL="${ANDROID_SERIAL:-${TV_SERIAL:-mitv.home:5555}}"
-export JAVA_HOME="${JAVA_HOME:-$HOME/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
+source "$(dirname "$0")/lib.sh"
+use_tv
 OURS=com.cleanlauncher.tv/.MainActivity
 # Google TV's launcher declares a higher HOME priority than any third-party launcher, and Android never applies
 # a default-home choice over a higher-priority candidate. Android 14 also blocks adb from disabling just its
@@ -44,15 +43,32 @@ if [[ "${1:-}" == "--enable-keys" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "--grant-settings" ]]; then
+  # One-time grant: lets launcher Settings change Android settings (screensaver, power, date & time, sounds, accessibility).
+  "$ADB" shell pm grant com.cleanlauncher.tv android.permission.WRITE_SECURE_SETTINGS
+  echo "Granted. Revoke with: adb shell pm revoke com.cleanlauncher.tv android.permission.WRITE_SECURE_SETTINGS"
+  exit 0
+fi
+
 if [[ "${1:-}" == "--stock-home" ]]; then
   stock_home
   echo "Home screen restored to Google TV."
   exit 0
 fi
 
-"$ROOT/scripts/backgrounds.sh"
+"$ROOT/scripts/images.sh"
+find_java
 "$ROOT/gradlew" -p "$ROOT" :app:assembleRelease --console=plain -q
+keys_before=$("$ADB" shell settings get secure enabled_accessibility_services | tr -d '\r')
 "$ADB" install -r "$ROOT/app/build/outputs/apk/release/app-release.apk"
+# Android turns an app's accessibility service off when the app is force-stopped. If the remote-key service was
+# on before installing and is off now, put it back as it was. (Never `am force-stop` the launcher for this reason.)
+keys_after=$("$ADB" shell settings get secure enabled_accessibility_services | tr -d '\r')
+if [[ ":$keys_before:" == *":$KEYS_SERVICE:"* && ":$keys_after:" != *":$KEYS_SERVICE:"* ]]; then
+  "$ADB" shell settings put secure enabled_accessibility_services "$keys_before"
+  "$ADB" shell settings put secure accessibility_enabled 1
+  echo "Remote keys were switched off by the install; switched them back on."
+fi
 if [[ "${1:-}" == "--set-home" ]]; then
   "$ADB" shell pm disable-user --user 0 "$SETUP_PKG"
   "$ADB" shell pm disable-user --user 0 "$STOCK_PKG"

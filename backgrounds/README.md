@@ -4,11 +4,14 @@ Photo backgrounds for the home screen. Each subfolder is a category and becomes 
 **Settings > Background**, named after the folder: `nature` shows as "Nature", `deep_space` as "Deep Space".
 A number prefix sets the order and is hidden: `01_nature`, `02_earth`.
 
-Image names become the background names the same way (`misty-forest.jpg` → "Misty Forest").
+Photos aren't named in the app (they're picked by their thumbnail), so file names don't matter.
 
-**Format:** 16:9, ideally 3840 × 2160 (the TV's 4K panel) or larger. JPEG, PNG, HEIC, WebP or TIFF.
+**Format:** 16:9, at least 1920 × 1080 (larger is fine, it gets scaled down). JPEG, PNG, HEIC, WebP or TIFF.
 
-`scripts/backgrounds.sh` (run automatically by `scripts/install.sh`) scales each photo to cover 1920 × 1080,
-the TV's UI resolution, crops anything outside 16:9 from the centre, converts it to sRGB and writes it to
-`app/src/main/assets/backgrounds/`. The launcher also centre-crops at draw time, so a different screen shape still
-fills the screen. Keep the subject near the middle and the bottom half calm: the app grid sits there.
+`scripts/images.sh` (run by `scripts/install.sh`) prepares new photos **in place**: centre-crops to 16:9, scales
+down to 1920 × 1080, the TV's UI resolution (never up), converts to sRGB and saves as JPEG, replacing the original. Photos it already
+prepared are left alone. The app bundles this folder directly at build time, so there is no second copy, and the
+launcher decodes each photo at the screen's resolution and centre-crops again if the screen isn't 16:9.
+It also makes a 240 × 135 thumbnail of each photo in `<category>/thumbs/` for the Settings pickers (rebuilt when
+the photo changes, removed with it). Don't edit or add files there by hand, and don't name a category `thumbs`.
+Keep the subject near the middle and the bottom half calm: the app grid sits there.

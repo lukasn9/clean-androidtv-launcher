@@ -4,8 +4,8 @@
 # Usage: scripts/debloat.sh [--dry-run]
 set -uo pipefail
 
-ADB="${ADB:-$(command -v adb || echo "$HOME/Library/Android/sdk/platform-tools/adb")}"
-export ANDROID_SERIAL="${ANDROID_SERIAL:-${TV_SERIAL:-mitv.home:5555}}"
+source "$(dirname "$0")/lib.sh"
+use_tv
 DRY=0; [[ "${1:-}" == "--dry-run" ]] && DRY=1
 
 # Removed for user 0 (pm uninstall -k --user 0). Restore: cmd package install-existing <pkg>

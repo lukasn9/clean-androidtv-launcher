@@ -7,13 +7,14 @@ import android.content.IntentFilter
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -22,9 +23,18 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.animateDpAsState
+import com.cleanlauncher.tv.HomeStyle
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,10 +80,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cleanlauncher.tv.SavedLayout
 import com.cleanlauncher.tv.SortMode
 import com.cleanlauncher.tv.WallpaperImages
+import com.cleanlauncher.tv.screensaver.Screensaver
+import com.cleanlauncher.tv.screensaver.ScreensaverPreviewActivity
+import com.cleanlauncher.tv.system.TvSource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cleanlauncher.tv.AppEntry
@@ -94,7 +108,7 @@ private val NoAutoScroll = object : BringIntoViewSpec {
 }
 
 /** Something outside the screen (the remote-key service) asked to open a panel. [seq] makes repeats distinct. */
-enum class OpenTarget { NavBar, Settings }
+enum class OpenTarget { NavBar, Settings, Inputs }
 data class OpenRequest(val target: OpenTarget, val seq: Int)
 
 /** What sits on top of the home grid. Only one at a time. */
@@ -104,6 +118,8 @@ sealed interface Overlay {
     /** [fromNav]: closing goes back to the navbar rather than straight to the grid. */
     data class Search(val fromNav: Boolean) : Overlay
     data class Settings(val page: SettingsPage, val fromNav: Boolean) : Overlay
+    /** The source switcher. */
+    data class Inputs(val fromNav: Boolean) : Overlay
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -127,6 +143,7 @@ fun HomeScreen(
     var overlay by remember { mutableStateOf<Overlay>(Overlay.None) }
     var focusFirstOnClose by remember { mutableStateOf(false) }
     var wallpaper by remember { mutableStateOf(Backgrounds.byId(repository.backgroundId())) }
+    var showNames by remember { mutableStateOf(repository.showNames()) }
     fun setWallpaper(w: Wallpaper) { wallpaper = w }
     val requesters = remember { HashMap<String, FocusRequester>() }
     fun requesterFor(key: String) = requesters.getOrPut(key) { FocusRequester() }
@@ -142,6 +159,7 @@ fun HomeScreen(
     // Panels never survive the launcher leaving the screen: sleep, power-on, switching source or opening an app.
     // Bumping [panelEpoch] rebuilds the panels hidden, so nothing animates out when the screen comes back.
     var panelEpoch by remember { mutableIntStateOf(0) }
+    var keepPanelsOnStop by remember { mutableStateOf(false) }
     fun dismissPanels() {
         if (overlay == Overlay.None && menuFor == null) return
         overlay = Overlay.None
@@ -151,9 +169,11 @@ fun HomeScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) dismissPanels() }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) { if (keepPanelsOnStop) keepPanelsOnStop = false else dismissPanels() }
+        }
         val screenOff = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) = dismissPanels()
+            override fun onReceive(c: Context, i: Intent) { keepPanelsOnStop = false; dismissPanels() }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         ContextCompat.registerReceiver(context, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -171,8 +191,9 @@ fun HomeScreen(
     }
 
     val focusedIndex = apps.indexOfFirst { it.key == focusedKey }.coerceAtLeast(0)
-    val focusedRow = focusedIndex / Columns
     val focusedEntry = apps.getOrNull(focusedIndex)
+    val isRow = data.style == HomeStyle.Row
+    val focusedRow = if (isRow) 0 else focusedIndex / Columns
 
     // tvOS-style scrolling: first row keeps the shelf in view; any lower row slides the shelf away
     // and parks the focused row at a fixed height.
@@ -180,9 +201,18 @@ fun HomeScreen(
     val density = LocalDensity.current
     LaunchedEffect(focusedRow) {
         val target = if (focusedRow == 0) 0 else with(density) {
-            (Dimens.ShelfHeight + Dimens.RowPitch * focusedRow - Dimens.ScrolledRowTop).roundToPx()
+            (Dimens.ShelfHeight + Dimens.rowPitch(showNames) * focusedRow - Dimens.ScrolledRowTop).roundToPx()
         }
         scroll.animateScrollTo(target, tween(480, easing = FastOutSlowInEasing))
+    }
+
+    // Single-row mode: the focused app sits in the second slot (the first while at the start), so you always
+    // see one app behind you and the rest ahead.
+    val rowScroll = rememberScrollState()
+    LaunchedEffect(focusedIndex, isRow) {
+        if (!isRow) return@LaunchedEffect
+        val target = with(density) { ((Dimens.TileWidth + Dimens.ColumnGap) * (focusedIndex - 1).coerceAtLeast(0)).roundToPx() }
+        rowScroll.animateScrollTo(target, tween(420, easing = FastOutSlowInEasing))
     }
 
     fun endMove() {
@@ -194,8 +224,9 @@ fun HomeScreen(
     fun closeOverlay() {
         overlay = when (val o = overlay) {
             is Overlay.Search -> if (o.fromNav) Overlay.Nav else Overlay.None
+            is Overlay.Inputs -> if (o.fromNav) Overlay.Nav else Overlay.None
             is Overlay.Settings -> when {
-                o.page != SettingsPage.Root -> o.copy(page = SettingsPage.Root)
+                o.page != SettingsPage.Root -> o.copy(page = o.page.parent ?: SettingsPage.Root)
                 o.fromNav -> Overlay.Nav
                 else -> Overlay.None
             }
@@ -211,7 +242,7 @@ fun HomeScreen(
         if (movingKey != null) endMove()
         when {
             overlay != Overlay.None -> overlay = Overlay.None
-            focusedIndex != 0 || scroll.value != 0 -> focus(apps.first().key)
+            focusedIndex != 0 || scroll.value != 0 || rowScroll.value != 0 -> focus(apps.first().key)
             else -> overlay = Overlay.Nav
         }
     }
@@ -224,6 +255,7 @@ fun HomeScreen(
         overlay = when (request.target) {
             OpenTarget.NavBar -> if (overlay == Overlay.Nav) Overlay.None else Overlay.Nav
             OpenTarget.Settings -> Overlay.Settings(SettingsPage.Root, fromNav = false)
+            OpenTarget.Inputs -> if (overlay is Overlay.Inputs) Overlay.None else Overlay.Inputs(fromNav = false)
         }
     }
 
@@ -256,24 +288,46 @@ fun HomeScreen(
             setWallpaper(Backgrounds.byId(repository.backgroundId()))
         }
         override fun deleteLayout(id: String) { repository.deleteLayout(id); layouts = repository.layouts() }
+        override fun setHomeStyle(style: HomeStyle) { repository.setHomeStyle(style); reloadNow() }
+        override fun setShowNames(show: Boolean) { repository.setShowNames(show); showNames = show }
+        override fun startIntent(intent: Intent) {
+            overlay = Overlay.None
+            onStartIntent(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        override fun switchInput(source: TvSource) {
+            overlay = Overlay.None
+            repository.setLastInput(source.id)
+            onStartIntent(Intent(source.intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        override fun previewScreensaver() {
+            keepPanelsOnStop = true // come back to Settings after the preview
+            // The real thing (whichever screensaver is selected) where the TV can start it; else our own preview.
+            onStartIntent(Screensaver(context).startNowIntent() ?: Intent(context, ScreensaverPreviewActivity::class.java))
+        }
     }
 
     val backdrop = rememberGraphicsLayer()
+    val glass = rememberGraphicsLayer()
+    val dimmed = rememberGraphicsLayer()
+    // Darkens the home screen behind any panel (drawn by recordInto, see there).
+    val dim = animateFloatAsState(if (overlay == Overlay.None) 0f else 0.45f, tween(260), label = "dim")
     val gridFocusable = overlay == Overlay.None
 
-    Box(Modifier.fillMaxSize().background(Palette.Background)) {
+    // No background of its own: the wallpaper covers the screen (the window behind it is black). Every full-screen
+    // fill costs a few ms per frame on TV GPUs.
+    Box(Modifier.fillMaxSize()) {
         // Everything in here is what the glass panels blur.
         Box(
             Modifier
                 .fillMaxSize()
-                .recordInto(backdrop)
+                .recordInto(backdrop, glass, dimmed) { dim.value }
                 .onPreviewKeyEvent { ev ->
                     if (!gridFocusable) return@onPreviewKeyEvent false
                     val moving = movingKey
                     if (moving == null) {
                         // Left from the first column opens the navbar.
                         if (ev.key == Key.DirectionLeft && ev.type == KeyEventType.KeyDown &&
-                            focusedIndex % Columns == 0 && apps.isNotEmpty()
+                            (if (isRow) focusedIndex == 0 else focusedIndex % Columns == 0) && apps.isNotEmpty()
                         ) {
                             overlay = Overlay.Nav
                             return@onPreviewKeyEvent true
@@ -284,14 +338,14 @@ fun HomeScreen(
                     val delta = when (ev.key) {
                         Key.DirectionLeft -> -1
                         Key.DirectionRight -> 1
-                        Key.DirectionUp -> -Columns
-                        Key.DirectionDown -> Columns
+                        Key.DirectionUp -> if (isRow) 0 else -Columns
+                        Key.DirectionDown -> if (isRow) 0 else Columns
                         else -> return@onPreviewKeyEvent false
                     }
                     if (ev.type == KeyEventType.KeyDown) {
                         val from = apps.indexOfFirst { it.key == moving }
                         val to = (from + delta).coerceIn(0, apps.lastIndex)
-                        if (from >= 0 && to != from) {
+                        if (from >= 0 && delta != 0 && to != from) {
                             data = data.copy(visible = apps.toMutableList().apply { add(to, removeAt(from)) })
                         }
                     }
@@ -300,53 +354,68 @@ fun HomeScreen(
         ) {
             WallpaperLayer(wallpaper)
 
+            val tile: @Composable (AppEntry) -> Unit = { entry ->
+                AppTile(
+                    entry = entry,
+                    art = rememberArtwork(artwork, entry),
+                    focused = entry.key == focusedKey && gridFocusable,
+                    moving = entry.key == movingKey,
+                    focusRequester = requesterFor(entry.key),
+                    focusEnabled = gridFocusable,
+                    showName = showNames,
+                    onFocused = { focusedKey = entry.key },
+                    onSelect = { bounds -> if (movingKey != null) endMove() else onLaunch(entry, bounds) },
+                    onLongPress = { if (movingKey == null) menuFor = entry },
+                    modifier = Modifier.slideToPlace(),
+                )
+            }
             CompositionLocalProvider(LocalBringIntoViewSpec provides NoAutoScroll) {
-                Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
-                    Shelf(focusedEntry, moving = movingKey != null)
-                    AppGrid(apps) { entry ->
-                        AppTile(
-                            entry = entry,
-                            art = rememberArtwork(artwork, entry),
-                            focused = entry.key == focusedKey && gridFocusable,
-                            moving = entry.key == movingKey,
-                            focusRequester = requesterFor(entry.key),
-                            focusEnabled = gridFocusable,
-                            onFocused = { focusedKey = entry.key },
-                            onSelect = { bounds -> if (movingKey != null) endMove() else onLaunch(entry, bounds) },
-                            onLongPress = { if (movingKey == null) menuFor = entry },
-                            modifier = Modifier.slideToPlace(),
-                        )
+                if (isRow) {
+                    Column(Modifier.fillMaxSize()) {
+                        Shelf(focusedEntry, movingKey != null, start = 36.dp, bottom = 64.dp, Modifier.weight(1f))
+                        PageDots(apps.size, focusedIndex, Modifier.align(Alignment.CenterHorizontally))
+                        Spacer(Modifier.height(2.dp))
+                        Box(Modifier.fillMaxWidth().horizontalScroll(rowScroll)) { AppRow(apps, showNames, tile) }
+                        Spacer(Modifier.height(2.dp))
                     }
-                    // Room for the last row to scroll up to the parked position.
-                    Spacer(Modifier.height(260.dp))
+                } else {
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                        Shelf(focusedEntry, movingKey != null, start = Dimens.ScreenMargin, bottom = 34.dp)
+                        AppGrid(apps, showNames, tile)
+                        // Room for the last row to scroll up to the parked position.
+                        Spacer(Modifier.height(260.dp))
+                    }
                 }
             }
         }
 
-        key(panelEpoch) { CompositionLocalProvider(LocalBackdrop provides backdrop) {
+        key(panelEpoch) { CompositionLocalProvider(LocalBackdrop provides glass) {
             // Dim the home screen behind any panel.
-            val dim by animateFloatAsState(if (overlay == Overlay.None) 0f else 0.45f, tween(260), label = "dim")
-            if (dim > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = dim }.background(Color.Black))
+            // Fades here use [fadeAlpha] rather than fadeIn/fadeOut: those fade through a full offscreen copy of the
+            // panel every frame, which TV GPUs can't afford (and navbar -> Settings ran two at once).
 
+            // Going from the navbar to a panel, the navbar just goes: one glass panel animating at a time.
+            val navExit = if (overlay == Overlay.None) slideOutHorizontally(tween(200)) { -it / 2 } else ExitTransition.None
             AnimatedVisibility(
                 visible = overlay == Overlay.Nav,
-                enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 500f)) { -it / 2 } + fadeIn(tween(180)),
-                exit = slideOutHorizontally(tween(200)) { -it / 2 } + fadeOut(tween(160)),
+                enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 500f)) { -it / 2 },
+                exit = navExit,
             ) {
                 NavBar(
+                    modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp).fadeAlpha(this, inMillis = 180, outMillis = 160),
                     pinned = data.pinned,
                     artwork = artwork,
                     onSearch = { overlay = Overlay.Search(fromNav = true) },
+                    onInputs = { overlay = Overlay.Inputs(fromNav = true) },
                     onHome = { focusFirstOnClose = true; overlay = Overlay.None },
                     onSettings = { overlay = Overlay.Settings(SettingsPage.Root, fromNav = true) },
                     onLaunch = { overlay = Overlay.None; onLaunch(it, null) },
                     onClose = { overlay = Overlay.None },
-                    modifier = Modifier.padding(16.dp),
                 )
             }
 
-            val panelEnter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.94f)
-            val panelExit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.96f)
+            val panelEnter = scaleIn(tween(220), initialScale = 0.94f)
+            val panelExit = scaleOut(tween(140), targetScale = 0.96f)
             AnimatedVisibility(
                 visible = overlay is Overlay.Search,
                 enter = panelEnter,
@@ -354,6 +423,7 @@ fun HomeScreen(
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 SearchPanel(
+                    modifier = Modifier.fadeAlpha(this, inMillis = 180, outMillis = 140),
                     apps = data.all,
                     artwork = artwork,
                     onLaunchApp = { overlay = Overlay.None; onLaunch(it, null) },
@@ -363,6 +433,20 @@ fun HomeScreen(
                             is SettingTarget.System -> { overlay = Overlay.None; onStartIntent(t.intent) }
                         }
                     },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = overlay is Overlay.Inputs,
+                enter = panelEnter,
+                exit = panelExit,
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                InputsPanel(
+                    modifier = Modifier.fadeAlpha(this, inMillis = 180, outMillis = 140),
+                    lastInput = remember { repository.lastInput() },
+                    onSwitch = settingsActions::switchInput,
+                    onClose = ::closeOverlay,
                 )
             }
 
@@ -377,9 +461,11 @@ fun HomeScreen(
                 var page by remember { mutableStateOf(SettingsPage.Root) }
                 settings?.let { page = it.page }
                 SettingsPanel(
+                    modifier = Modifier.fadeAlpha(this, inMillis = 180, outMillis = 140),
                     page = page,
                     wallpaper = wallpaper,
                     home = data,
+                    showNames = showNames,
                     layouts = layouts,
                     artwork = artwork,
                     actions = settingsActions,
@@ -421,16 +507,30 @@ fun HomeScreen(
 /** The chosen background, cross-faded on change, with a soft darkening toward the bottom rows. */
 @Composable
 private fun WallpaperLayer(wallpaper: Wallpaper) {
-    Crossfade(targetState = wallpaper, animationSpec = tween(500), label = "wallpaper") { w ->
-        Box(Modifier.fillMaxSize().drawBehind { drawRect(w.brush(size.width, size.height)) }) {
+    // Cross-fade without the full-screen offscreen copies Crossfade would make (see fadeAlpha).
+    AnimatedContent(
+        targetState = wallpaper,
+        transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(null) },
+        label = "wallpaper",
+    ) { w ->
+        Box(
+            Modifier
+                .fillMaxSize()
+                .fadeAlpha(this, inMillis = 500, outMillis = 500),
+        ) {
             if (w is Wallpaper.Image) WallpaperImage(w)
+            else Box(Modifier.fillMaxSize().drawBehind { drawRect(w.brush(size.width, size.height)) })
         }
     }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.35f))),
-    )
+    // Only the lower half gets the darkening, so the top half isn't filled twice.
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.5f)
+                .background(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.35f))),
+        )
+    }
 }
 
 /** A photo background, decoded for this screen size and centre-cropped if its shape differs from the screen's. */
@@ -443,20 +543,28 @@ private fun WallpaperImage(image: Wallpaper.Image) {
         val bitmap by produceState(WallpaperImages.peekFull(image), image.asset, w, h) {
             if (value == null) value = withContext(Dispatchers.IO) { WallpaperImages.full(context, image, w, h) }
         }
-        bitmap?.let {
-            Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.High)
+        val loaded = bitmap
+        if (loaded != null) {
+            Image(loaded, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.High)
+        } else {
+            Box(Modifier.fillMaxSize().drawBehind { drawRect(image.brush(size.width, size.height)) }) // until it loads
         }
     }
 }
 
 /** The area above the first row: the clock, or move-mode instructions. */
 @Composable
-private fun Shelf(focused: AppEntry?, moving: Boolean) {
+private fun Shelf(
+    focused: AppEntry?,
+    moving: Boolean,
+    start: Dp,
+    bottom: Dp,
+    modifier: Modifier = Modifier.height(Dimens.ShelfHeight),
+) {
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
-            .height(Dimens.ShelfHeight)
-            .padding(start = Dimens.ScreenMargin, end = Dimens.ScreenMargin, bottom = 30.dp),
+            .padding(start = start, end = start, bottom = bottom),
         contentAlignment = Alignment.BottomStart,
     ) {
         if (moving && focused != null) {
@@ -477,13 +585,13 @@ private fun Shelf(focused: AppEntry?, moving: Boolean) {
 
 /** Fixed 5-column grid, centred. One parent for all tiles so a tile keeps focus while it moves rows. */
 @Composable
-private fun AppGrid(apps: List<AppEntry>, tile: @Composable (AppEntry) -> Unit) {
+private fun AppGrid(apps: List<AppEntry>, names: Boolean, tile: @Composable (AppEntry) -> Unit) {
     Layout(
         content = { apps.forEach { entry -> key(entry.key) { tile(entry) } } },
         modifier = Modifier.fillMaxWidth(),
     ) { measurables, constraints ->
         val cellW = Dimens.TileWidth.roundToPx()
-        val cellH = (Dimens.TileHeight + Dimens.LabelArea).roundToPx()
+        val cellH = (Dimens.TileHeight + if (names) Dimens.LabelArea else 0.dp).roundToPx()
         val gap = Dimens.ColumnGap.roundToPx()
         val rowGap = Dimens.RowGap.roundToPx()
         val gridW = Columns * cellW + (Columns - 1) * gap
@@ -499,10 +607,65 @@ private fun AppGrid(apps: List<AppEntry>, tile: @Composable (AppEntry) -> Unit) 
     }
 }
 
-/** Large time with the date under it: the only thing on the shelf. Follows the system 12/24h setting. */
+/** All apps on one line, left-aligned to the row margin. Room above and below for the focus lift. */
 @Composable
-private fun Clock(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+private fun AppRow(apps: List<AppEntry>, names: Boolean, tile: @Composable (AppEntry) -> Unit) {
+    Layout(content = { apps.forEach { entry -> key(entry.key) { tile(entry) } } }) { measurables, _ ->
+        val cellW = Dimens.TileWidth.roundToPx()
+        val cellH = (Dimens.TileHeight + if (names) Dimens.LabelArea else 0.dp).roundToPx()
+        val gap = Dimens.ColumnGap.roundToPx()
+        val margin = Dimens.RowMargin.roundToPx()
+        val pad = 12.dp.roundToPx()
+        val placeables = measurables.map { it.measure(Constraints.fixed(cellW, cellH)) }
+        val width = margin * 2 + placeables.size * cellW + (placeables.size - 1).coerceAtLeast(0) * gap
+        layout(width, cellH + pad * 2) {
+            placeables.forEachIndexed { i, p -> p.place(margin + i * (cellW + gap), pad) }
+        }
+    }
+}
+
+/**
+ * Where you are in the row: up to [MaxDots] dots in a dark capsule, the current one lit. When there are more apps
+ * beyond the window, the dot at that end is smaller, so you can tell the row goes on.
+ */
+@Composable
+private fun PageDots(count: Int, index: Int, modifier: Modifier = Modifier) {
+    if (count <= 1) return
+    val window = minOf(count, MaxDots)
+    val start = (index - window / 2).coerceIn(0, count - window)
+    val end = start + window - 1
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.6f))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (slot in 0 until window) {
+            // Keyed by slot, not app, so the dots stay put and only their state animates as the window moves.
+            key(slot) {
+                val i = start + slot
+                val edge = (slot == 0 && start > 0) || (slot == window - 1 && end < count - 1)
+                val size by animateDpAsState(if (edge) 4.5.dp else 7.dp, tween(200), label = "dotSize")
+                val lit by animateFloatAsState(if (i == index) 1f else 0f, tween(200), label = "dotLit")
+                Box(Modifier.size(7.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(size)
+                            .drawBehind { drawCircle(Color.White.copy(alpha = 0.2f + 0.38f * lit)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val MaxDots = 6
+
+/** The time, ticking over on the minute. */
+@Composable
+internal fun rememberMinuteClock(): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -510,13 +673,22 @@ private fun Clock(modifier: Modifier = Modifier) {
             delay(60_000 - now % 60_000 + 50)
         }
     }
+    return now
+}
+
+/** Large time with the date under it: the only thing on the shelf. Follows the system 12/24h setting. */
+@Composable
+private fun Clock(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val now = rememberMinuteClock()
     val time = remember(context) { DateFormat.getTimeFormat(context) }
     val date = remember(context) {
         val locale = context.resources.configuration.locales[0]
         java.text.SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM"), locale)
     }
     Column(modifier) {
-        Label(time.format(Date(now)), 64.sp, weight = FontWeight.Light, shadow = true)
-        Label(date.format(Date(now)), 17.sp, color = Color.White.copy(alpha = 0.72f), weight = FontWeight.Medium, shadow = true)
+        Label(time.format(Date(now)), 60.sp, weight = FontWeight.Medium, shadow = true)
+        Label(date.format(Date(now)), 21.sp, color = Color.White.copy(alpha = 0.72f), weight = FontWeight.Medium, shadow = true)
     }
 }
+

@@ -69,6 +69,8 @@ fun AppTile(
     focusRequester: FocusRequester,
     /** False while a panel (navbar, search, settings) is open, so focus can't wander back to the grid. */
     focusEnabled: Boolean,
+    /** Show the app's name under the tile while it's focused (Settings > App Names). */
+    showName: Boolean,
     onFocused: () -> Unit,
     onSelect: (IntRect) -> Unit,
     onLongPress: () -> Unit,
@@ -79,8 +81,9 @@ fun AppTile(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            moving -> 1.16f
-            focused -> 1.12f
+            // Focused grows well into the 18dp gaps, so it's obvious at a glance.
+            moving -> 1.17f
+            focused -> 1.13f
             else -> 1f
         },
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
@@ -164,13 +167,15 @@ fun AppTile(
                 )
             }
         }
-        Label(
-            text = entry.label,
-            size = 13.sp,
-            modifier = Modifier
-                .padding(top = 13.dp)
-                .graphicsLayer { alpha = if (moving) 0f else lift },
-        )
+        if (showName) {
+            Label(
+                text = entry.label,
+                size = 13.sp,
+                modifier = Modifier
+                    .padding(top = 13.dp)
+                    .graphicsLayer { alpha = if (moving) 0f else lift },
+            )
+        }
     }
 }
 

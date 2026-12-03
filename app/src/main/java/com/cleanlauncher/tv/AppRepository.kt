@@ -29,6 +29,9 @@ enum class SortMode(val label: String) {
     LeastLaunched("Least opened first"),
 }
 
+/** How apps are laid out on Home: the 5-column [Grid], or a single horizontally scrolling [Row]. */
+enum class HomeStyle(val label: String) { Grid("Grid"), Row("Single row") }
+
 /** Everything the home screen needs from one load. */
 data class HomeData(
     /** Apps on the grid, in display order. */
@@ -38,6 +41,7 @@ data class HomeData(
     /** "Show all apps": every app is on the grid, whatever is in [hidden]. */
     val showAll: Boolean,
     val sort: SortMode,
+    val style: HomeStyle,
     /** Apps pinned to the navbar, in pin order. May include apps hidden from the grid. */
     val pinned: List<AppEntry>,
     /** Every launchable app, in the user's custom order (search, settings). */
@@ -47,7 +51,7 @@ data class HomeData(
     val hiddenCount: Int get() = if (showAll) 0 else all.count { it.key in hidden }
 
     companion object {
-        val Empty = HomeData(emptyList(), emptySet(), false, SortMode.Custom, emptyList(), emptyList())
+        val Empty = HomeData(emptyList(), emptySet(), false, SortMode.Custom, HomeStyle.Grid, emptyList(), emptyList())
     }
 }
 
@@ -60,6 +64,7 @@ data class SavedLayout(
     val hidden: Set<String>,
     val showAll: Boolean,
     val sort: SortMode,
+    val style: HomeStyle,
     val background: String?,
 )
 
@@ -94,6 +99,7 @@ class AppRepository(private val context: Context) {
             hidden = hidden,
             showAll = showAll,
             sort = sort,
+            style = homeStyle(),
             pinned = pinned().mapNotNull { byKey[it] },
             all = custom,
         )
@@ -154,6 +160,22 @@ class AppRepository(private val context: Context) {
     private fun installTime(key: String): Long =
         runCatching { pm.getPackageInfo(key, 0).firstInstallTime }.getOrDefault(0L)
 
+    // --- Layout style ---
+
+    fun homeStyle(): HomeStyle =
+        prefs.getString(KEY_STYLE, null)?.let { runCatching { HomeStyle.valueOf(it) }.getOrNull() } ?: HomeStyle.Grid
+
+    fun setHomeStyle(style: HomeStyle) = prefs.edit().putString(KEY_STYLE, style.name).apply()
+
+    /** Whether the focused app's name shows under its tile. Off by default: the banners already say it. */
+    fun showNames(): Boolean = prefs.getBoolean(KEY_NAMES, false)
+
+    fun setShowNames(show: Boolean) = prefs.edit().putBoolean(KEY_NAMES, show).apply()
+
+    /** The TV input last switched to from the launcher, so the Inputs panel opens on it. */
+    fun lastInput(): String? = prefs.getString(KEY_LAST_INPUT, null)
+    fun setLastInput(id: String) = prefs.edit().putString(KEY_LAST_INPUT, id).apply()
+
     // --- Pins ---
 
     fun pinned(): List<String> = prefs.getString(KEY_PINNED, null)?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
@@ -180,20 +202,23 @@ class AppRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    /** Saves the current home screen as "Layout N". */
+    /** Saves the current home screen as "Layout N", N being the lowest number no existing layout uses. */
     fun saveLayout(): SavedLayout {
-        val seq = prefs.getInt(KEY_LAYOUT_SEQ, 0) + 1
+        val existing = layouts()
+        val used = existing.mapNotNull { LayoutName.matchEntire(it.name)?.groupValues?.get(1)?.toIntOrNull() }.toSet()
+        val n = generateSequence(1) { it + 1 }.first { it !in used }
         val layout = SavedLayout(
-            id = "l$seq-${System.currentTimeMillis()}",
-            name = "Layout $seq",
+            id = "l$n-${System.currentTimeMillis()}",
+            name = "Layout $n",
             created = System.currentTimeMillis(),
             order = customOrder(queryInstalled()).map { it.key },
             hidden = hidden(),
             showAll = showAll(),
             sort = sortMode(),
+            style = homeStyle(),
             background = backgroundId(),
         )
-        writeLayouts(layouts() + layout, seq)
+        writeLayouts(existing + layout)
         return layout
     }
 
@@ -204,21 +229,23 @@ class AppRepository(private val context: Context) {
             .putStringSet(KEY_HIDDEN, layout.hidden)
             .putBoolean(KEY_SHOW_ALL, layout.showAll)
             .putString(KEY_SORT, layout.sort.name)
+            .putString(KEY_STYLE, layout.style.name)
             .apply { layout.background?.let { putString(KEY_BACKGROUND, it) } }
             .apply()
     }
 
-    fun deleteLayout(id: String) = writeLayouts(layouts().filter { it.id != id }, null)
+    fun deleteLayout(id: String) = writeLayouts(layouts().filter { it.id != id })
 
-    private fun writeLayouts(list: List<SavedLayout>, seq: Int?) {
+    private fun writeLayouts(list: List<SavedLayout>) {
         val array = JSONArray().apply { list.forEach { put(it.toJson()) } }
-        prefs.edit().putString(KEY_LAYOUTS, array.toString()).apply { seq?.let { putInt(KEY_LAYOUT_SEQ, it) } }.apply()
+        // KEY_LAYOUT_SEQ was the old ever-increasing counter; drop it from older installs.
+        prefs.edit().putString(KEY_LAYOUTS, array.toString()).remove(KEY_LAYOUT_SEQ).apply()
     }
 
     private fun SavedLayout.toJson() = JSONObject()
         .put("id", id).put("name", name).put("created", created)
         .put("order", JSONArray(order)).put("hidden", JSONArray(hidden.toList()))
-        .put("showAll", showAll).put("sort", sort.name).put("background", background ?: JSONObject.NULL)
+        .put("showAll", showAll).put("sort", sort.name).put("style", style.name).put("background", background ?: JSONObject.NULL)
 
     private fun JSONObject.toLayout(): SavedLayout {
         fun strings(name: String) = optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
@@ -230,6 +257,7 @@ class AppRepository(private val context: Context) {
             hidden = strings("hidden").toSet(),
             showAll = optBoolean("showAll"),
             sort = runCatching { SortMode.valueOf(optString("sort")) }.getOrDefault(SortMode.Custom),
+            style = runCatching { HomeStyle.valueOf(optString("style")) }.getOrDefault(HomeStyle.Grid),
             background = if (isNull("background")) null else optString("background"),
         )
     }
@@ -270,9 +298,13 @@ class AppRepository(private val context: Context) {
         const val KEY_HIDDEN = "hidden"
         const val KEY_SHOW_ALL = "showAll"
         const val KEY_SORT = "sort"
+        const val KEY_STYLE = "style"
+        const val KEY_NAMES = "names"
+        const val KEY_LAST_INPUT = "lastInput"
         const val KEY_PINNED = "pinned"
         const val KEY_BACKGROUND = "background"
         const val KEY_LAYOUTS = "layouts"
         const val KEY_LAYOUT_SEQ = "layoutSeq"
+        private val LayoutName = Regex("""Layout (\d+)""")
     }
 }

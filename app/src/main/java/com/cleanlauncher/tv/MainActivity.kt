@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -19,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntRect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import com.cleanlauncher.tv.input.RemoteKeyService
 import com.cleanlauncher.tv.ui.HomeScreen
 import com.cleanlauncher.tv.ui.OpenRequest
 import com.cleanlauncher.tv.ui.OpenTarget
@@ -34,6 +36,12 @@ class MainActivity : ComponentActivity() {
     /** Set when the remote-key service asks for the navbar or Settings. */
     private var openRequest by mutableStateOf<OpenRequest?>(null)
     private var openSeq = 0
+    /** Uptime when the launcher last came on screen (start, or screen on). */
+    private var shownAt = 0L
+
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { shownAt = SystemClock.uptimeMillis() }
+    }
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -60,10 +68,17 @@ class MainActivity : ComponentActivity() {
             )
         }
         handleOpenExtra(intent)
+        ContextCompat.registerReceiver(this, screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(screenOnReceiver)
+        super.onDestroy()
     }
 
     override fun onStart() {
         super.onStart()
+        shownAt = SystemClock.uptimeMillis()
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)
@@ -85,13 +100,26 @@ class MainActivity : ComponentActivity() {
         val wasVisible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) // paused, not stopped, during onNewIntent
         super.onNewIntent(intent)
         if (handleOpenExtra(intent)) return
-        if (wasVisible && intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) homeSignal++
+        if (wasVisible && intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME) && isHomePress()) homeSignal++
+    }
+
+    /**
+     * Whether a Home intent came from the user pressing Home. The TV also sends Home intents itself, e.g. while
+     * booting or waking up, and those must not jump focus or open the navbar.
+     */
+    private fun isHomePress(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        // The remote-key service saw the key just now: certainly a press. (It doesn't see Home on every TV.)
+        if (RemoteKeyService.running && now - RemoteKeyService.lastHomeKey < HOME_KEY_WINDOW_MS) return true
+        // Otherwise only Home intents that arrive right after the launcher came on screen are the system's own.
+        return now - shownAt > SETTLE_MS
     }
 
     private fun handleOpenExtra(intent: Intent?): Boolean {
         val target = when (intent?.getStringExtra(EXTRA_OPEN)) {
             OPEN_NAVBAR -> OpenTarget.NavBar
             OPEN_SETTINGS -> OpenTarget.Settings
+            OPEN_INPUTS -> OpenTarget.Inputs
             else -> return false
         }
         intent.removeExtra(EXTRA_OPEN) // don't replay it after a configuration change
@@ -122,7 +150,10 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN = "com.cleanlauncher.tv.OPEN"
+        private const val HOME_KEY_WINDOW_MS = 2_000L
+        private const val SETTLE_MS = 5_000L
         const val OPEN_NAVBAR = "navbar"
         const val OPEN_SETTINGS = "settings"
+        const val OPEN_INPUTS = "inputs"
     }
 }

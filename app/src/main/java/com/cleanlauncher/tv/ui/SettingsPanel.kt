@@ -1,6 +1,9 @@
 package com.cleanlauncher.tv.ui
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -48,23 +51,52 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.runtime.mutableIntStateOf
 import com.cleanlauncher.tv.ArtworkLoader
+import com.cleanlauncher.tv.HomeStyle
+import com.cleanlauncher.tv.screensaver.DreamOption
+import com.cleanlauncher.tv.screensaver.PhotoCollection
+import com.cleanlauncher.tv.screensaver.Screensaver
 import com.cleanlauncher.tv.Backgrounds
 import com.cleanlauncher.tv.HomeData
+import com.cleanlauncher.tv.ImageCategory
 import com.cleanlauncher.tv.R
 import com.cleanlauncher.tv.SavedLayout
 import com.cleanlauncher.tv.SortMode
 import com.cleanlauncher.tv.Wallpaper
 import com.cleanlauncher.tv.WallpaperImages
+import com.cleanlauncher.tv.system.SystemSettings
+import com.cleanlauncher.tv.system.TvSource
+import androidx.annotation.DrawableRes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
-enum class SettingsPage(val title: String) {
-    Root("Settings"),
-    Background("Background"),
-    HomeApps("Apps on Home"),
-    Sort("Sort Apps"),
-    Layouts("Saved Layouts"),
+enum class SettingsPage(val title: String, private val parentName: String? = "Root", @DrawableRes val icon: Int? = null) {
+    Root("Settings", parentName = null),
+    // Launcher
+    Appearance("Appearance", icon = R.drawable.ic_appearance),
+    Background("Background", parentName = "Appearance"),
+    HomeScreen("Home Screen", icon = R.drawable.ic_grid),
+    HomeApps("Apps on Home", parentName = "HomeScreen"),
+    Sort("Sort Apps", parentName = "HomeScreen"),
+    Layouts("Saved Layouts", parentName = "HomeScreen"),
+    Screensaver("Screensaver", icon = R.drawable.ic_photo),
+    ScreensaverPhoto("Screensaver Photo", parentName = "Screensaver"),
+    // TV (Android settings the launcher can show or change itself)
+    Inputs("Inputs", icon = R.drawable.ic_input),
+    Network("Network", icon = R.drawable.ic_wifi),
+    Bluetooth("Bluetooth & Remotes", icon = R.drawable.ic_bluetooth),
+    PictureSound("Picture & Sound", icon = R.drawable.ic_display),
+    Power("Power & Energy", icon = R.drawable.ic_power),
+    DateTime("Date & Time", icon = R.drawable.ic_clock),
+    Accessibility("Accessibility", icon = R.drawable.ic_accessibility),
+    About("About", icon = R.drawable.ic_info);
+
+    /** The page Back returns to (null for the root). */
+    val parent: SettingsPage? get() = parentName?.let(::valueOf)
 }
 
 /** What the settings pages can change. Implemented by the home screen. */
@@ -79,24 +111,32 @@ interface SettingsActions {
     fun saveLayout()
     fun applyLayout(id: String)
     fun deleteLayout(id: String)
+    fun setHomeStyle(style: HomeStyle)
+    fun setShowNames(show: Boolean)
+    /** Leaves the launcher for another screen (Android's own settings pages). */
+    fun startIntent(intent: Intent)
+    fun previewScreensaver()
+    fun switchInput(source: TvSource)
 }
 
-/** Centred, non-fullscreen launcher settings: back (top-left), title, Android Settings (top-right). */
+/** Centred, non-fullscreen settings: back (top-left), title, a small All Settings button (top-right). */
 @Composable
 fun SettingsPanel(
     page: SettingsPage,
     wallpaper: Wallpaper,
     home: HomeData,
+    showNames: Boolean,
     layouts: List<SavedLayout>,
     artwork: ArtworkLoader,
     actions: SettingsActions,
     modifier: Modifier = Modifier,
 ) {
-    // Up from the top row of any page goes to Back (used far more than Android Settings).
+    // Up from the top row of any page goes to Back (used far more than All Settings).
     val backFocus = remember { FocusRequester() }
-    // Coming back to the root page, focus the row of the page we came from.
-    var lastSubpage by remember { mutableStateOf<SettingsPage?>(null) }
-    if (page != SettingsPage.Root) lastSubpage = page
+    // Coming back to a page, focus the row of the page we came from.
+    var shownPage by remember { mutableStateOf(page) }
+    var cameFrom by remember { mutableStateOf<SettingsPage?>(null) }
+    if (page != shownPage) { cameFrom = shownPage; shownPage = page }
 
     AcrylicSurface(RoundedCornerShape(28.dp), modifier.size(660.dp, 470.dp)) {
         Column(Modifier.fillMaxSize().padding(20.dp)) {
@@ -104,21 +144,41 @@ fun SettingsPanel(
                 CircleIconButton(R.drawable.ic_back, actions::back, Modifier.align(Alignment.CenterStart).focusRequester(backFocus))
                 Label(page.title, 20.sp, Modifier.align(Alignment.Center), weight = FontWeight.SemiBold)
                 CapsuleButton(
-                    "Android Settings",
+                    "All Settings",
                     R.drawable.ic_open_external,
                     actions::androidSettings,
                     Modifier.align(Alignment.CenterEnd),
+                    compact = true,
                 )
             }
             Spacer(Modifier.height(18.dp))
-            Crossfade(targetState = page, animationSpec = tween(200), label = "settingsPage") {
+            // A cross-fade that doesn't render each page offscreen (see fadeAlpha).
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(null) },
+                label = "settingsPage",
+            ) {
+                Box(Modifier.fadeAlpha(this, inMillis = 200, outMillis = 200)) {
                 val up = Modifier.focusProperties { this.up = backFocus }
                 when (it) {
-                    SettingsPage.Root -> RootPage(wallpaper, home, layouts, lastSubpage, up, actions)
+                    SettingsPage.Root -> RootPage(home, cameFrom, up, actions)
+                    SettingsPage.Appearance -> AppearancePage(home, showNames, cameFrom, up, actions)
                     SettingsPage.Background -> BackgroundPage(wallpaper, up, actions::selectWallpaper)
+                    SettingsPage.HomeScreen -> HomeScreenPage(home, layouts, cameFrom, up, actions)
                     SettingsPage.HomeApps -> HomeAppsPage(home, artwork, up, actions)
                     SettingsPage.Sort -> SortPage(home.sort, up, actions::setSort)
                     SettingsPage.Layouts -> LayoutsPage(home, layouts, up, actions)
+                    SettingsPage.Screensaver -> ScreensaverPage(cameFrom == SettingsPage.ScreensaverPhoto, up, actions)
+                    SettingsPage.ScreensaverPhoto -> ScreensaverPhotoPage(up)
+                    SettingsPage.Inputs -> InputsSettingsPage(up, actions)
+                    SettingsPage.Network -> NetworkPage(up, actions)
+                    SettingsPage.Bluetooth -> BluetoothPage(up, actions)
+                    SettingsPage.PictureSound -> PictureSoundPage(up, actions)
+                    SettingsPage.Power -> PowerPage(up, actions)
+                    SettingsPage.DateTime -> DateTimePage(up, actions)
+                    SettingsPage.Accessibility -> AccessibilityPage(up, actions)
+                    SettingsPage.About -> AboutPage(up, actions)
+                }
                 }
             }
         }
@@ -127,44 +187,105 @@ fun SettingsPanel(
 
 /** Requests focus on [requester] once this page is on screen. */
 @Composable
-private fun InitialFocus(requester: FocusRequester) {
+internal fun InitialFocus(requester: FocusRequester) {
     LaunchedEffect(Unit) { withFrameNanos { }; runCatching { requester.requestFocus() } }
 }
 
+/** Focus requesters for a page's sub-page rows, so coming back from a sub-page can focus its row. */
+private class PageRows {
+    private val map = HashMap<SettingsPage, FocusRequester>()
+    fun req(p: SettingsPage) = map.getOrPut(p) { FocusRequester() }
+}
+
+/** A row that opens a sub-page: its icon (root only), title, a short summary and a chevron. */
 @Composable
-private fun RootPage(
-    wallpaper: Wallpaper,
-    home: HomeData,
-    layouts: List<SavedLayout>,
-    returningFrom: SettingsPage?,
-    up: Modifier,
+private fun PageRow(
+    p: SettingsPage,
+    rows: PageRows,
     actions: SettingsActions,
-) {
-    val requesters = remember { HashMap<SettingsPage, FocusRequester>() }
-    fun req(p: SettingsPage) = requesters.getOrPut(p) { FocusRequester() }
-    @Composable
-    fun PageRow(p: SettingsPage, trailing: String, modifier: Modifier = Modifier) = PillRow(
-        p.title,
-        { actions.openPage(p) },
-        modifier.focusRequester(req(p)),
-        trailingText = trailing,
-        trailingIcon = R.drawable.ic_chevron,
-    )
+    trailing: String? = null,
+    modifier: Modifier = Modifier,
+    showIcon: Boolean = false,
+) = PillRow(
+    p.title,
+    { actions.openPage(p) },
+    modifier.focusRequester(rows.req(p)),
+    icon = if (showIcon) p.icon else null,
+    trailingText = trailing,
+    trailingIcon = R.drawable.ic_chevron,
+)
+
+private var lastSaverSummary = ""
+private var lastNetworkSummary = ""
+
+@Composable
+private fun RootPage(home: HomeData, returningFrom: SettingsPage?, up: Modifier, actions: SettingsActions) {
+    val rows = remember { PageRows() }
+    val context = LocalContext.current
+    // Summaries query the system (package manager, connectivity): off the main thread, starting from the last
+    // answer so the rows don't flicker.
+    val saverSummary by produceState(lastSaverSummary) {
+        value = withContext(Dispatchers.IO) {
+            val saver = Screensaver(context)
+            if (!saver.enabled()) "Off"
+            else saver.options().firstOrNull { it.component == saver.current() }?.label ?: "On"
+        }
+        lastSaverSummary = value
+    }
+    val networkSummary by produceState(lastNetworkSummary) {
+        value = withContext(Dispatchers.IO) { SystemSettings(context).network().let { it.name ?: it.kind } }
+        lastNetworkSummary = value
+    }
+    val sleep = remember { SystemSettings.sleepLabel(SystemSettings(context).sleepTimeoutMs()) }
 
     Column(Modifier.verticalScroll(rememberScrollState())) {
-        SectionLabel("Appearance")
+        SectionLabel("Launcher")
         Spacer(Modifier.height(6.dp))
-        PageRow(SettingsPage.Background, wallpaper.name, up)
+        PageRow(SettingsPage.Appearance, rows, actions, modifier = up, showIcon = true)
+        PageRow(SettingsPage.HomeScreen, rows, actions, home.style.label, showIcon = true)
+        PageRow(SettingsPage.Screensaver, rows, actions, saverSummary, showIcon = true)
 
         Spacer(Modifier.height(16.dp))
-        SectionLabel("Home Screen")
+        SectionLabel("TV")
         Spacer(Modifier.height(6.dp))
-        val shown = if (home.showAll) "All" else "${home.all.size - home.hiddenCount} of ${home.all.size}"
-        PageRow(SettingsPage.HomeApps, shown)
-        PageRow(SettingsPage.Sort, home.sort.label)
-        PageRow(SettingsPage.Layouts, if (layouts.isEmpty()) "None" else "${layouts.size} saved")
+        PageRow(SettingsPage.Inputs, rows, actions, showIcon = true)
+        PageRow(SettingsPage.Network, rows, actions, networkSummary, showIcon = true)
+        PageRow(SettingsPage.Bluetooth, rows, actions, showIcon = true)
+        PageRow(SettingsPage.PictureSound, rows, actions, showIcon = true)
+        PageRow(SettingsPage.Power, rows, actions, if (sleep == "Never") "Always on" else "Off after $sleep", showIcon = true)
+        PageRow(SettingsPage.DateTime, rows, actions, showIcon = true)
+        PageRow(SettingsPage.Accessibility, rows, actions, showIcon = true)
+        PageRow(SettingsPage.About, rows, actions, showIcon = true)
     }
-    InitialFocus(req(returningFrom ?: SettingsPage.Background))
+    InitialFocus(rows.req(returningFrom?.takeIf { it.parent == SettingsPage.Root } ?: SettingsPage.Appearance))
+}
+
+// --- Appearance ---
+
+@Composable
+private fun AppearancePage(home: HomeData, showNames: Boolean, returningFrom: SettingsPage?, up: Modifier, actions: SettingsActions) {
+    val rows = remember { PageRows() }
+    val first = rows.req(SettingsPage.Background)
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        PageRow(SettingsPage.Background, rows, actions, modifier = up)
+        DropdownRow("App Layout", HomeStyle.entries, home.style, { it.label }, actions::setHomeStyle)
+        PillRow("App Names", { actions.setShowNames(!showNames) }, trailing = { ToggleSwitch(showNames, it) })
+    }
+    InitialFocus(returningFrom?.takeIf { it.parent == SettingsPage.Appearance }?.let(rows::req) ?: first)
+}
+
+// --- Home Screen ---
+
+@Composable
+private fun HomeScreenPage(home: HomeData, layouts: List<SavedLayout>, returningFrom: SettingsPage?, up: Modifier, actions: SettingsActions) {
+    val rows = remember { PageRows() }
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        val shown = if (home.showAll) "All" else "${home.all.size - home.hiddenCount} of ${home.all.size}"
+        PageRow(SettingsPage.HomeApps, rows, actions, shown, modifier = up)
+        PageRow(SettingsPage.Sort, rows, actions, home.sort.label)
+        PageRow(SettingsPage.Layouts, rows, actions, if (layouts.isEmpty()) "None" else "${layouts.size} saved")
+    }
+    InitialFocus(rows.req(returningFrom?.takeIf { it.parent == SettingsPage.HomeScreen } ?: SettingsPage.HomeApps))
 }
 
 // --- Background ---
@@ -175,10 +296,10 @@ private fun BackgroundPage(selected: Wallpaper, up: Modifier, onSelect: (Wallpap
     val requesters = remember { HashMap<String, FocusRequester>() }
     fun requesterFor(id: String) = requesters.getOrPut(id) { FocusRequester() }
     Column(Modifier.verticalScroll(rememberScrollState())) {
-        SwatchSection("Gradients", Backgrounds.gradients, selected, onSelect, ::requesterFor, up)
-        SwatchSection("Colors", Backgrounds.colors, selected, onSelect, ::requesterFor)
+        SwatchSection("Gradients", Backgrounds.gradients, selected.id, onSelect, ::requesterFor, up)
+        SwatchSection("Colors", Backgrounds.colors, selected.id, onSelect, ::requesterFor)
         Backgrounds.imageCategories.forEach { category ->
-            SwatchSection(category.name, category.images, selected, onSelect, ::requesterFor)
+            SwatchSection(category.name, category.images, selected.id, onSelect, ::requesterFor)
         }
     }
     InitialFocus(requesterFor(selected.id))
@@ -188,12 +309,11 @@ private fun BackgroundPage(selected: Wallpaper, up: Modifier, onSelect: (Wallpap
 private fun SwatchSection(
     title: String,
     presets: List<Wallpaper>,
-    selected: Wallpaper,
+    selectedId: String?,
     onSelect: (Wallpaper) -> Unit,
     requesterFor: (String) -> FocusRequester,
     up: Modifier = Modifier,
 ) {
-    var focusedName by remember { mutableStateOf<String?>(null) }
     Column {
         SectionLabel(title)
         Spacer(Modifier.height(10.dp))
@@ -201,22 +321,25 @@ private fun SwatchSection(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            presets.forEach { preset ->
+            presets.forEachIndexed { i, preset ->
                 key(preset.id) {
                     Swatch(
                         preset,
-                        isSelected = preset.id == selected.id,
-                        onFocusChange = { focused ->
-                            if (focused) focusedName = preset.name else if (focusedName == preset.name) focusedName = null
-                        },
+                        isSelected = preset.id == selectedId,
                         onSelect = { onSelect(preset) },
-                        modifier = up.focusRequester(requesterFor(preset.id)),
+                        // Left/Right stop at the row's ends instead of jumping to the header buttons.
+                        modifier = up
+                            .focusProperties {
+                                if (i == 0) left = FocusRequester.Cancel
+                                if (i == presets.lastIndex) right = FocusRequester.Cancel
+                            }
+                            .focusRequester(requesterFor(preset.id)),
                     )
                 }
             }
         }
-        // Name of the focused swatch; the label keeps its height so rows don't jump.
-        Label(focusedName ?: " ", 13.sp, Modifier.padding(start = 14.dp, top = 6.dp, bottom = 12.dp), color = Palette.TextSecondary)
+        // No names: the swatches speak for themselves.
+        Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -224,7 +347,6 @@ private fun SwatchSection(
 private fun Swatch(
     preset: Wallpaper,
     isSelected: Boolean,
-    onFocusChange: (Boolean) -> Unit,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -235,7 +357,7 @@ private fun Swatch(
     Box(
         modifier
             .size(width, 38.dp)
-            .onFocusChanged { focused = it.isFocused; onFocusChange(it.isFocused) }
+            .onFocusChanged { focused = it.isFocused }
             .onSelect(onSelect)
             .focusable()
             .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -259,11 +381,15 @@ private fun Swatch(
     }
 }
 
+/** Two decodes at a time, so filling the Background page doesn't starve the UI of CPU. */
+@OptIn(ExperimentalCoroutinesApi::class)
+private val ThumbDecoder = Dispatchers.IO.limitedParallelism(2)
+
 @Composable
 private fun ImageThumb(image: Wallpaper.Image) {
     val context = LocalContext.current
     val thumb by produceState(WallpaperImages.peekThumb(image), image.asset) {
-        if (value == null) value = withContext(Dispatchers.IO) { WallpaperImages.thumb(context, image) }
+        if (value == null) value = withContext(ThumbDecoder) { WallpaperImages.thumb(context, image) }
     }
     thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium) }
 }
@@ -360,7 +486,7 @@ private fun LayoutsPage(home: HomeData, layouts: List<SavedLayout>, up: Modifier
                         layout.name,
                         { actions.applyLayout(layout.id); applied = layout.id },
                         Modifier.weight(1f),
-                        trailingText = "$apps · ${Backgrounds.byId(layout.background).name} · ${dateFormat.format(layout.created)}",
+                        trailingText = "$apps · ${dateFormat.format(layout.created)}",
                         trailingIcon = if (applied == layout.id) R.drawable.ic_check else null,
                     )
                     Spacer(Modifier.width(8.dp))
@@ -373,4 +499,130 @@ private fun LayoutsPage(home: HomeData, layouts: List<SavedLayout>, up: Modifier
         }
     }
     InitialFocus(save)
+}
+
+// --- Screensaver ---
+
+@Composable
+private fun ScreensaverPage(returningFromPhoto: Boolean, up: Modifier, actions: SettingsActions) {
+    val context = LocalContext.current
+    val saver = remember { Screensaver(context) }
+    var version by remember { mutableIntStateOf(0) } // bumped after each write so the rows re-read the system
+    val canWrite = remember { saver.canChangeSystem }
+    val enabled = remember(version) { saver.enabled() }
+    val timeout = remember(version) { saver.timeoutMs() }
+    val current = remember(version) { saver.current() }
+    // Package-manager and asset queries: off the main thread so the page opens without a hitch.
+    val options by produceState(emptyList<DreamOption>()) { value = withContext(Dispatchers.IO) { saver.options() } }
+    val collections by produceState<List<PhotoCollection>?>(null) { value = withContext(Dispatchers.IO) { saver.collections() } }
+    var collection by remember { mutableStateOf(saver.collection()) }
+    var photoChosen by remember { mutableStateOf(false) }
+    LaunchedEffect(collection) { photoChosen = withContext(Dispatchers.IO) { saver.photo() != null } }
+    val dreamSettings = remember {
+        Intent(Settings.ACTION_DREAM_SETTINGS).takeIf { it.resolveActivity(context.packageManager) != null }
+    }
+    val first = remember { FocusRequester() }
+    val photoRow = remember { FocusRequester() }
+
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        if (!canWrite) {
+            Label(
+                "Allow once from your computer to change these here: scripts/install.sh --grant-settings",
+                13.sp,
+                Modifier.padding(start = 14.dp, bottom = 8.dp),
+                color = Palette.TextSecondary,
+            )
+            if (dreamSettings != null) {
+                PillRow(
+                    "Open Android Screensaver Settings",
+                    { actions.startIntent(dreamSettings) },
+                    up.focusRequester(first),
+                    trailingIcon = R.drawable.ic_open_external,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        PillRow(
+            "Screensaver",
+            { if (saver.setEnabled(!enabled)) version++ },
+            if (canWrite || dreamSettings == null) up.focusRequester(first) else Modifier,
+            trailing = { ToggleSwitch(enabled, it) },
+            enabled = canWrite,
+        )
+        DropdownRow(
+            if (enabled) "Start after" else "Turn screen off after",
+            (Screensaver.Timeouts + timeout).distinct().sorted(),
+            timeout,
+            Screensaver::timeoutLabel,
+            { if (saver.setTimeoutMs(it)) version++ },
+            enabled = canWrite,
+        )
+        Spacer(Modifier.height(14.dp))
+        if (enabled && options.isNotEmpty()) {
+            SectionLabel("Show")
+            Spacer(Modifier.height(6.dp))
+            options.forEach { option ->
+                key(option.component) {
+                    PillRow(
+                        option.label,
+                        { if (saver.setCurrent(option.component)) version++ },
+                        trailingIcon = if (option.component == current) R.drawable.ic_check else null,
+                        enabled = canWrite,
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+        SectionLabel("Photos")
+        Spacer(Modifier.height(6.dp))
+        val found = collections
+        if (found != null && found.size > 1) {
+            DropdownRow("Collection", found, collection, { it.name }, { saver.setCollection(it); collection = it })
+        }
+        PillRow(
+            "Photo",
+            { actions.openPage(SettingsPage.ScreensaverPhoto) },
+            Modifier.focusRequester(photoRow),
+            trailingText = if (photoChosen) "Single photo" else "Shuffle",
+            trailingIcon = R.drawable.ic_chevron,
+        )
+        // Shows the screensaver that's actually selected (Photos, Colors…), when the TV allows starting it.
+        PillRow("Preview", actions::previewScreensaver, icon = R.drawable.ic_play)
+    }
+    InitialFocus(if (returningFromPhoto) photoRow else first)
+}
+
+/** Pick one photo for the screensaver, or go back to shuffling the chosen collection. */
+@Composable
+private fun ScreensaverPhotoPage(up: Modifier) {
+    val context = LocalContext.current
+    val saver = remember { Screensaver(context) }
+    val choices by produceState<List<ImageCategory>?>(null) { value = withContext(Dispatchers.IO) { saver.photoChoices() } }
+    var chosen by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { chosen = withContext(Dispatchers.IO) { saver.photo() } }
+    val requesters = remember { HashMap<String, FocusRequester>() }
+    fun requesterFor(id: String) = requesters.getOrPut(id) { FocusRequester() }
+    val shuffle = remember { FocusRequester() }
+    val firstPhoto = choices?.firstOrNull()?.images?.firstOrNull()?.id
+
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        PillRow(
+            remember { saver.collection().let { if (it.folder == null) "Shuffle all photos" else "Shuffle ${it.name}" } },
+            { saver.setPhoto(null); chosen = null },
+            up
+                .focusProperties { firstPhoto?.let { down = requesterFor(it) } }
+                .focusRequester(shuffle),
+            trailingIcon = if (chosen == null) R.drawable.ic_check else null,
+        )
+        Spacer(Modifier.height(14.dp))
+        choices?.forEach { category ->
+            SwatchSection(category.name, category.images, chosen, { saver.setPhoto(it.id); chosen = it.id }, ::requesterFor)
+        }
+    }
+    val loaded = choices != null
+    LaunchedEffect(loaded) {
+        if (!loaded) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { (chosen?.let(::requesterFor) ?: shuffle).requestFocus() }
+    }
 }

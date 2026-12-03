@@ -7,15 +7,19 @@ Built and tested on a Xiaomi Google TV (Android 14).
 - Top shelf with a large clock and date over a background you choose: gradient and colour presets, or your own
   photos (see [backgrounds/](backgrounds/README.md)).
 - Moving down slides the shelf away, tvOS-style. Back or Home returns to the first app.
-- Frosted-glass **navbar** on the left: Search, Home, pinned apps, Settings. Opens with Left from the first column,
-  Home while the first app is focused, or holding Home (needs the remote-key service below).
+- Frosted-glass **navbar** on the left: Settings, Search, Home, Inputs, pinned apps. Opens with Left from the first
+  column, Home while the first app is focused, or holding Home (needs the remote-key service below).
+- **Inputs**: a source switcher with a tile per HDMI port and the TV tuner, showing renamed ports, connected devices
+  and their state. Opens from the navbar, Settings > Inputs, or the remote's Input key where it has one.
 - **Search** finds apps first, then launcher and Android settings.
-- **Settings** panel, also opened by the remote's Settings key (remote-key service):
-  - **Background**: gradients, colours and one section per photo folder.
-  - **Apps on Home**: switch apps on or off, or **Show all apps**.
-  - **Sort Apps**: custom order, name, install date, or how often you open each app.
-  - **Saved Layouts**: save, load and delete whole home screens (apps shown, order, sorting, background).
-  - A shortcut to the full Android settings.
+- **Settings** panel, also opened by the remote's Settings key (remote-key service), one menu per category:
+  - Launcher: **Appearance** (background, app layout, app names), **Home Screen** (apps on Home, sorting, saved
+    layouts), **Screensaver**.
+  - TV: **Inputs**, **Network** (connection, IP), **Bluetooth & Remotes** (paired devices), **Picture & Sound**
+    (volume, system sounds), **Power & Energy** (turn-off timer), **Date & Time** (24-hour, automatic time and
+    zone), **Accessibility** (captions, high-contrast text), **About** (device, storage, memory).
+  - Each page links to Android's own screen for the rest (picture modes, Wi-Fi networks, pairing…), and a small
+    **All Settings** button opens the full Android settings.
 - Panels close whenever the launcher leaves the screen (sleep, power-on, switching source, opening an app).
 - Long-press OK on an app: **Pin to Navbar**, **Move** (arrows to place, OK to drop), **Hide from Home**, **App Info**,
   **Show Hidden Apps**.
@@ -31,13 +35,20 @@ scripts/install.sh               # build, install, open
 scripts/install.sh --set-home    # ...and make it the default home screen
 scripts/install.sh --stock-home  # switch back to the stock launcher
 scripts/install.sh --enable-keys # turn on the remote-key service (hold Home, Settings key)
-scripts/backgrounds.sh           # process photos in backgrounds/ (install.sh runs this too)
+scripts/install.sh --grant-settings # let launcher Settings change Android settings (screensaver, power, time…)
+scripts/images.sh                # process photos in backgrounds/ and screensavers/ (install.sh runs this)
 ```
 
 The remote-key service is an accessibility service that only filters key events: it watches Home (never blocks it)
-and takes over the Settings key. Turn it off in Settings > Accessibility.
+and takes over the Settings and Input keys. Turn it off in Settings > Accessibility.
 
-Set `ANDROID_SERIAL` (or `TV_SERIAL`) if your TV isn't at `mitv.home:5555`.
+The scripts find adb, the Android SDK and a JDK 17+ on their own (`ANDROID_HOME`, `local.properties`, the usual
+install locations, or Android Studio's bundled JDK). With one device connected over adb they use it; otherwise set
+`TV_SERIAL`, or put it in `scripts/tv.local` (git-ignored) so you don't have to every time:
+
+```bash
+echo 'TV_SERIAL=192.168.1.20:5555' > scripts/tv.local   # your TV's address
+```
 
 ## Other scripts
 

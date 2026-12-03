@@ -1,6 +1,53 @@
+import javax.inject.Inject
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+/**
+ * Bundles the repo's backgrounds/ and screensavers/ folders as assets (at assets/backgrounds/..., assets/screensavers/...)
+ * without keeping a copy in the source tree: they're staged under build/ at build time. Prepare new photos with
+ * scripts/images.sh first.
+ */
+abstract class StageMedia : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val media: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val fs: FileSystemOperations
+
+    @get:Internal
+    abstract val rootDir: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        fs.sync {
+            for (name in listOf("backgrounds", "screensavers")) {
+                from(rootDir.dir(name)) {
+                    into(name)
+                    include("*/*.jpg", "*/*.jpeg", "*/*.png", "*/*.webp", "*/thumbs/*.jpg")
+                }
+            }
+            into(outputDir)
+        }
+    }
+}
+
+val stageMedia = tasks.register<StageMedia>("stageMedia") {
+    rootDir.set(rootProject.layout.projectDirectory)
+    media.from(rootProject.layout.projectDirectory.dir("backgrounds"), rootProject.layout.projectDirectory.dir("screensavers"))
+    outputDir.set(layout.buildDirectory.dir("generated/media"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(stageMedia, StageMedia::outputDir)
+    }
 }
 
 android {

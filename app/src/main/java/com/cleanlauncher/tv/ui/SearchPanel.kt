@@ -76,23 +76,32 @@ class SettingHit(val title: String, val keywords: String, val target: SettingTar
 fun buildSettingHits(context: Context): List<SettingHit> {
     val pm = context.packageManager
     val system = listOf(
-        Triple("Network & Internet", "wifi wi-fi ethernet internet network lan", Settings.ACTION_WIFI_SETTINGS),
-        Triple("Bluetooth & Remotes", "bluetooth remote controller accessories pair headphones", Settings.ACTION_BLUETOOTH_SETTINGS),
-        Triple("Display & Sound", "display picture sound audio screen resolution hdr volume", Settings.ACTION_DISPLAY_SETTINGS),
         Triple("Apps", "apps applications storage permissions uninstall", Settings.ACTION_APPLICATION_SETTINGS),
-        Triple("Date & Time", "date time clock timezone", Settings.ACTION_DATE_SETTINGS),
-        Triple("Accessibility", "accessibility captions subtitles talkback", Settings.ACTION_ACCESSIBILITY_SETTINGS),
-        Triple("Device Info", "about device info system update version", Settings.ACTION_DEVICE_INFO_SETTINGS),
+        Triple("Language", "language locale region keyboard", Settings.ACTION_LOCALE_SETTINGS),
         Triple("Android Settings", "settings system android all", Settings.ACTION_SETTINGS),
     ).mapNotNull { (title, keywords, action) ->
         val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (intent.resolveActivity(pm) == null) null else SettingHit(title, keywords, SettingTarget.System(intent))
     }
+    fun page(title: String, keywords: String, page: SettingsPage) = SettingHit(title, keywords, SettingTarget.Launcher(page))
     val launcher = listOf(
-        SettingHit("Background", "background wallpaper gradient color colour theme", SettingTarget.Launcher(SettingsPage.Background)),
-        SettingHit("Apps on Home", "apps home show hide hidden visible toggle all", SettingTarget.Launcher(SettingsPage.HomeApps)),
-        SettingHit("Sort Apps", "sort order arrange name alphabetical installed recent most used launched", SettingTarget.Launcher(SettingsPage.Sort)),
-        SettingHit("Saved Layouts", "layouts save load profile preset home screen", SettingTarget.Launcher(SettingsPage.Layouts)),
+        page("Appearance", "appearance look style theme", SettingsPage.Appearance),
+        page("Background", "background wallpaper gradient color colour theme", SettingsPage.Background),
+        page("App Names", "app names labels titles text show hide", SettingsPage.Appearance),
+        page("App Layout", "layout grid row single horizontal table style view", SettingsPage.Appearance),
+        page("Apps on Home", "apps home show hide hidden visible toggle all", SettingsPage.HomeApps),
+        page("Sort Apps", "sort order arrange name alphabetical installed recent most used launched", SettingsPage.Sort),
+        page("Saved Layouts", "layouts save load profile preset home screen", SettingsPage.Layouts),
+        page("Screensaver", "screensaver screen saver dream idle timeout photos slideshow", SettingsPage.Screensaver),
+        page("Screensaver Photo", "screensaver photo picture image single one choose pick", SettingsPage.ScreensaverPhoto),
+        page("Inputs", "inputs source hdmi switch tv antenna cable console", SettingsPage.Inputs),
+        page("Network & Internet", "wifi wi-fi ethernet internet network lan ip", SettingsPage.Network),
+        page("Bluetooth & Remotes", "bluetooth remote controller accessories pair headphones gamepad", SettingsPage.Bluetooth),
+        page("Picture & Sound", "picture sound audio volume display resolution hdr speakers", SettingsPage.PictureSound),
+        page("Power & Energy", "power energy sleep turn off timer standby", SettingsPage.Power),
+        page("Date & Time", "date time clock timezone 24 hour", SettingsPage.DateTime),
+        page("Accessibility", "accessibility captions subtitles contrast", SettingsPage.Accessibility),
+        page("About", "about device info model version storage memory ip", SettingsPage.About),
     )
     return launcher + system
 }

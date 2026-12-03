@@ -14,16 +14,19 @@ import androidx.compose.ui.unit.dp
 
 /** Layout in dp for a 960×540dp TV screen (1080p at xhdpi, 4K at xxxhdpi). */
 object Dimens {
-    val ScreenMargin = 64.dp
-    val TileWidth = 142.dp
-    val TileHeight = 80.dp
-    val ColumnGap = 30.dp
-    /** Space under each tile for the label that appears on focus. */
+    val TileWidth = 158.dp
+    val TileHeight = 88.dp
+    val ColumnGap = 18.dp
+    /** Grid margin: the 5 columns centred on the screen. */
+    val ScreenMargin = (960.dp - TileWidth * Columns - ColumnGap * (Columns - 1)) / 2
+    /** Single-row mode starts closer to the edge, so more of the row shows. */
+    val RowMargin = 28.dp
+    /** Space under each tile for its name, when names are shown (Settings > App Names). */
     val LabelArea = 34.dp
     val RowGap = 18.dp
-    val RowPitch = TileHeight + LabelArea + RowGap
-    /** Height of the top shelf above the first row of apps. */
-    val ShelfHeight = 300.dp
+    fun rowPitch(names: Boolean) = TileHeight + (if (names) LabelArea else 0.dp) + RowGap
+    /** Height of the top shelf above the first row of apps: the first row sits low, the second peeks in below. */
+    val ShelfHeight = 400.dp
     /** Where the focused row sits once the shelf has scrolled away. */
     val ScrolledRowTop = 150.dp
     val TileCorner = 12.dp
