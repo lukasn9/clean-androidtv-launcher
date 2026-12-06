@@ -204,7 +204,7 @@ object StoreManager {
         else StoreApp(
             new.packageName, new.name, old.developer, new.iconUrl.ifEmpty { old.iconUrl }, new.rating, new.downloads, new.size,
             new.versionCode, new.versionName, new.offerType, new.isFree, new.compatible, new.shortDescription,
-            new.description, new.screenshots, new.updatedOn,
+            new.description, new.screenshots, new.updatedOn, new.playOnly,
         )
 
     /** Looks for updates to installed apps. Safe to call often: one request for all apps. */
@@ -236,6 +236,7 @@ object StoreManager {
     /** Downloads [app] and hands it to Android's installer (which asks the user to confirm). */
     fun install(app: StoreApp) {
         val pkg = app.packageName
+        if (app.playOnly) return
         if (tasks[pkg].let { it != null && it !is StoreTask.Failed }) return
         tasks[pkg] = StoreTask.Queued
         val job = scope.launch(start = CoroutineStart.LAZY) {
@@ -256,7 +257,14 @@ object StoreManager {
         job.start()
     }
 
-    fun updateAll() = updates.orEmpty().forEach(::install)
+    /** Updates everything the store can (apps that only run when the Play Store installed them are left to it). */
+    fun updateAll() = updates.orEmpty().filterNot { it.playOnly }.forEach(::install)
+
+    /** [pkg]'s page in the Play Store app. */
+    fun playIntent(pkg: String): Intent =
+        Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg"))
+            .setPackage("com.android.vending")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** Stops a queued or running download, or gives up on an install still waiting for its confirmation. */
     fun cancel(pkg: String) {

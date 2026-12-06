@@ -40,6 +40,11 @@ class StoreApp(
     val description: String,
     val screenshots: List<String>,
     val updatedOn: String,
+    /**
+     * Checks its Play license on start (it declares CHECK_LICENSE): installed by anyone but the Play Store, it
+     * refuses to run and sends you to Play. So the store hands these to the Play Store instead.
+     */
+    val playOnly: Boolean,
 )
 
 /**
@@ -142,6 +147,7 @@ class PlayStore private constructor(context: Context) {
         description = a.description,
         screenshots = a.screenshots.map { it.url }.filter { it.isNotEmpty() },
         updatedOn = a.updatedOn,
+        playOnly = "com.android.vending.CHECK_LICENSE" in a.permissions,
     )
 
     companion object {

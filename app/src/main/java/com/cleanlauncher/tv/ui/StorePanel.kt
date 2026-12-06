@@ -411,9 +411,14 @@ private fun AppPage(
                 }
                 null -> {
                     val update = installedVersion != null && a != null && a.versionCode > installedVersion
+                    // Apps that check their Play license must come from the Play Store itself.
+                    val viaPlay = a?.playOnly == true
+                    val get: () -> Unit = { if (viaPlay) onStartIntent(StoreManager.playIntent(pkg)) else onInstall(a!!) }
                     when {
-                        installedVersion == null && canGet -> ActionButton("Install", R.drawable.ic_download, { onInstall(a!!) }, Modifier.focusRequester(primary))
-                        update && canGet -> ActionButton("Update", R.drawable.ic_download, { onInstall(a!!) }, Modifier.focusRequester(primary))
+                        installedVersion == null && canGet ->
+                            ActionButton(if (viaPlay) "Install in Play Store" else "Install", R.drawable.ic_download, get, Modifier.focusRequester(primary))
+                        update && canGet ->
+                            ActionButton(if (viaPlay) "Update in Play Store" else "Update", R.drawable.ic_download, get, Modifier.focusRequester(primary))
                     }
                     if (installedVersion != null && launch != null) {
                         ActionButton(
@@ -431,6 +436,7 @@ private fun AppPage(
                         a == null -> {}
                         !a.isFree && installedVersion == null -> StatusText("Paid apps aren't supported.")
                         !a.compatible && installedVersion == null -> StatusText("Not available for this TV.")
+                        viaPlay && canGet && (installedVersion == null || update) -> StatusText("This app only runs if Google Play installs it.")
                     }
                 }
             }
