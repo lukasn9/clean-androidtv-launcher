@@ -15,6 +15,15 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- App Store panel: download, install and uninstall apps (each with the system's confirmation); downloads keep
+         going in a foreground service while you're in another app; a daily job looks for updates. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.software.live_tv" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
@@ -24,6 +33,9 @@
 
     <!-- Lets the launcher see every app that has a TV or phone launcher entry (Android 11+ package visibility). -->
     <queries>
+        <!-- Their versions describe this TV to Google Play for the App Store panel. -->
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.android.vending" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -31,10 +43,6 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-        <!-- Installed screensavers, to choose from in Settings. -->
-        <intent>
-            <action android:name="android.service.dreams.DreamService" />
         </intent>
         <!-- The TV's player, for switching inputs. -->
         <intent>
@@ -117,5 +125,20 @@
             android:excludeFromRecents="true"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.CleanLauncher" />
+
+        <!-- The system installer's status for App Store installs and uninstalls (sent only by our own PendingIntent). -->
+        <receiver
+            android:name=".store.Installer$StatusReceiver"
+            android:exported="false" />
+
+        <service
+            android:name=".store.StoreService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".store.UpdateCheck"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

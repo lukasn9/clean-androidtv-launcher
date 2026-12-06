@@ -35,6 +35,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -86,16 +87,20 @@ fun AppTile(
             focused -> 1.13f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 650f),
         label = "tileScale",
     )
-    val lift by animateFloatAsState(if (focused) 1f else 0f, tween(220), label = "tileLift")
+    val lift by animateFloatAsState(if (focused) 1f else 0f, tween(170), label = "tileLift")
     val wiggle = if (moving) {
         rememberInfiniteTransition(label = "wiggle")
             .animateFloat(-1.3f, 1.3f, infiniteRepeatable(tween(130), RepeatMode.Reverse), label = "wiggleAngle")
             .value
     } else 0f
     val shape = RoundedCornerShape(Dimens.TileCorner)
+    // Tiles sit a bit dimmer than their art so they don't pull the eye; the focused one comes up nearly to full.
+    val brightness = TileDim + (TileDimFocused - TileDim) * lift
+    val dim = ColorFilter.lighting(multiply = Color(brightness, brightness, brightness), add = Color.Black)
+    val tint = art?.tint ?: Palette.TileFallback
 
     Column(modifier.width(Dimens.TileWidth), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
@@ -134,7 +139,7 @@ fun AppTile(
                     this.shape = shape
                     clip = true
                 }
-                .background(art?.tint ?: Palette.TileFallback),
+                .background(tint.copy(red = tint.red * brightness, green = tint.green * brightness, blue = tint.blue * brightness)),
         ) {
             when {
                 art?.banner != null -> Image(
@@ -143,12 +148,14 @@ fun AppTile(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                     filterQuality = FilterQuality.High,
+                    colorFilter = dim,
                 )
                 art?.icon != null -> Image(
                     bitmap = art.icon,
                     contentDescription = entry.label,
                     modifier = Modifier.size(50.dp).align(Alignment.Center),
                     filterQuality = FilterQuality.High,
+                    colorFilter = dim,
                 )
             }
             // Glassy highlight across the focused tile, in place of tvOS's parallax sheen.
@@ -179,6 +186,10 @@ fun AppTile(
     }
 }
 
+/** Brightness of a resting and a focused tile's art (1 = as the app made it). */
+private const val TileDim = 0.8f
+private const val TileDimFocused = 0.95f
+
 private fun KeyEvent.isSelect() = key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter
 
 /** Slides a tile to its new grid slot instead of jumping when the order changes (move mode, hiding). */
@@ -199,7 +210,7 @@ fun Modifier.slideToPlace(): Modifier {
                     anim.value = a
                 }
                 if (t != null && a != null && a.targetValue != t) {
-                    scope.launch { a.animateTo(t, spring(stiffness = Spring.StiffnessMediumLow)) }
+                    scope.launch { a.animateTo(t, spring(stiffness = Spring.StiffnessMedium)) }
                 }
                 val offset = if (t != null && a != null) a.value - t else IntOffset.Zero
                 placeable.place(offset)

@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.IntRect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import com.cleanlauncher.tv.input.RemoteKeyService
+import com.cleanlauncher.tv.store.Installer
+import com.cleanlauncher.tv.store.StoreManager
+import com.cleanlauncher.tv.store.UpdateCheck
 import com.cleanlauncher.tv.ui.HomeScreen
 import com.cleanlauncher.tv.ui.OpenRequest
 import com.cleanlauncher.tv.ui.OpenTarget
@@ -47,6 +50,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             intent.data?.schemeSpecificPart?.let(artwork::evict)
             reloadSignal++
+            StoreManager.refreshInstalled()
         }
     }
 
@@ -55,6 +59,8 @@ class MainActivity : ComponentActivity() {
         repository = AppRepository(this)
         artwork = ArtworkLoader(this)
         Backgrounds.scan(this)
+        StoreManager.init(this)
+        UpdateCheck.schedule(this)
         setContent {
             HomeScreen(
                 repository = repository,
@@ -88,6 +94,18 @@ class MainActivity : ComponentActivity() {
         }
         ContextCompat.registerReceiver(this, packageReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         reloadSignal++ // catch anything that changed while another app was in front
+        StoreManager.refreshInstalled()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Installer.appVisible = true
+        Installer.showWaiting(this) // App Store installs that finished downloading while you were away
+    }
+
+    override fun onPause() {
+        Installer.appVisible = false
+        super.onPause()
     }
 
     override fun onStop() {
@@ -120,10 +138,13 @@ class MainActivity : ComponentActivity() {
             OPEN_NAVBAR -> OpenTarget.NavBar
             OPEN_SETTINGS -> OpenTarget.Settings
             OPEN_INPUTS -> OpenTarget.Inputs
+            OPEN_STORE -> OpenTarget.Store
             else -> return false
         }
         intent.removeExtra(EXTRA_OPEN) // don't replay it after a configuration change
-        openRequest = OpenRequest(target, ++openSeq)
+        val app = intent.getStringExtra(EXTRA_STORE_APP)?.takeIf { target == OpenTarget.Store }
+        intent.removeExtra(EXTRA_STORE_APP)
+        openRequest = OpenRequest(target, ++openSeq, app)
         return true
     }
 
@@ -150,10 +171,13 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN = "com.cleanlauncher.tv.OPEN"
+        /** With OPEN=store: the package whose App Store page to show. */
+        const val EXTRA_STORE_APP = "com.cleanlauncher.tv.STORE_APP"
         private const val HOME_KEY_WINDOW_MS = 2_000L
         private const val SETTLE_MS = 5_000L
         const val OPEN_NAVBAR = "navbar"
         const val OPEN_SETTINGS = "settings"
         const val OPEN_INPUTS = "inputs"
+        const val OPEN_STORE = "store"
     }
 }

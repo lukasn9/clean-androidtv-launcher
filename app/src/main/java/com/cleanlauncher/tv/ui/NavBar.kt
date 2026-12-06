@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.cleanlauncher.tv.AppEntry
 import com.cleanlauncher.tv.ArtworkLoader
 import com.cleanlauncher.tv.R
+import com.cleanlauncher.tv.store.StoreManager
 import java.util.Date
 
 /**
@@ -62,6 +63,7 @@ fun NavBar(
     onSearch: () -> Unit,
     onHome: () -> Unit,
     onInputs: () -> Unit,
+    onStore: () -> Unit,
     onSettings: () -> Unit,
     onLaunch: (AppEntry) -> Unit,
     onClose: () -> Unit,
@@ -88,6 +90,7 @@ fun NavBar(
             NavRow("Search", onSearch, large = true) { focused -> NavIcon(R.drawable.ic_search, focused) }
             NavRow("Home", onHome, Modifier.focusRequester(homeFocus), large = true) { focused -> NavIcon(R.drawable.ic_home, focused) }
             NavRow("Inputs", onInputs, large = true) { focused -> NavIcon(R.drawable.ic_input, focused) }
+            NavRow("App Store", onStore, large = true, badge = StoreManager.updateCount) { focused -> NavIcon(R.drawable.ic_store, focused) }
 
             Spacer(Modifier.height(18.dp))
             Label("Pinned", 12.sp, Modifier.padding(start = 10.dp), color = Palette.TextSecondary, weight = FontWeight.Medium)
@@ -123,6 +126,8 @@ private fun NavRow(
     modifier: Modifier = Modifier,
     /** Search and Home: a bigger icon and text than the pinned apps. */
     large: Boolean = false,
+    /** A count on the right (App Store updates); 0 shows none. */
+    badge: Int = 0,
     leading: @Composable (focused: Boolean) -> Unit,
 ) {
     // Fixed-width slot so labels line up whether the row has a round icon or an app banner. Icons start at the
@@ -143,6 +148,13 @@ private fun NavRow(
         Box(Modifier.width(40.dp), contentAlignment = Alignment.CenterStart) { leading(focused) }
         Spacer(Modifier.width(10.dp))
         Label(text, if (large) 15.sp else 13.sp, Modifier.weight(1f), color = if (focused) Color.Black else Palette.TextPrimary, weight = FontWeight.Medium)
+        if (badge > 0) {
+            Box(
+                Modifier.padding(end = 4.dp).height(20.dp).clip(RoundedCornerShape(10.dp))
+                    .background(if (focused) Color.Black else Color.White.copy(alpha = 0.9f)).padding(horizontal = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) { Label(badge.toString(), 12.sp, color = if (focused) Color.White else Color.Black, weight = FontWeight.SemiBold) }
+        }
     }
 }
 

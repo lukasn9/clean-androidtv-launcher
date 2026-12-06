@@ -13,7 +13,7 @@ class PhotoDream : DreamService() {
         isFullscreen = true
         isScreenBright = true
         Backgrounds.scan(this)
-        slideshow = SlideshowView(this, Screensaver(this).photos()).also(::setContentView)
+        slideshow = Screensaver(this).let { SlideshowView(this, it.photos(), it.dimAmount()) }.also(::setContentView)
     }
 
     override fun onDreamingStarted() {

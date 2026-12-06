@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.DisplayMetrics
 import androidx.compose.ui.graphics.Color
@@ -19,6 +20,15 @@ class Artwork(val banner: ImageBitmap?, val icon: ImageBitmap?, val tint: Color)
 
 class ArtworkLoader(context: Context) {
     private val pm = context.packageManager
+
+    /** A focused tile's size in pixels: banners are kept at about this size, so they're scaled only once on screen. */
+    private val tileW: Int
+    private val tileH: Int
+    init {
+        val px = context.resources.displayMetrics.density * 1.13f
+        tileW = (158 * px).toInt()
+        tileH = (88 * px).toInt()
+    }
     private val cache = HashMap<String, Artwork>()
 
     fun peek(key: String): Artwork? = synchronized(cache) { cache[key] }
@@ -29,8 +39,7 @@ class ArtworkLoader(context: Context) {
     fun load(entry: AppEntry): Artwork {
         peek(entry.key)?.let { return it }
         val info = entry.activityInfo
-        val bannerDrawable = runCatching { info.loadBanner(pm) ?: info.applicationInfo.loadBanner(pm) }.getOrNull()
-        val banner = bannerDrawable?.let { render(it, 448, 252) }
+        val banner = loadBanner(info)?.let(::bannerBitmap)
         val icon = if (banner == null) render(loadIcon(info), 192, 192) else null
         val source = banner ?: icon!!
 
@@ -38,6 +47,28 @@ class ArtworkLoader(context: Context) {
         val art = Artwork(banner?.asImageBitmap(), icon?.asImageBitmap(), tint)
         synchronized(cache) { cache[entry.key] = art }
         return art
+    }
+
+    /** The banner at the highest density the app ships (most ship only xhdpi, 320x180). */
+    private fun loadBanner(info: ActivityInfo): Drawable? {
+        val res = info.bannerResource.takeIf { it != 0 } ?: info.applicationInfo.banner
+        if (res != 0) {
+            runCatching {
+                pm.getResourcesForApplication(info.applicationInfo)
+                    .getDrawableForDensity(res, DisplayMetrics.DENSITY_XXXHIGH, null)
+            }.getOrNull()?.let { return it }
+        }
+        return runCatching { info.loadBanner(pm) ?: info.applicationInfo.loadBanner(pm) }.getOrNull()
+    }
+
+    /**
+     * The banner's own pixels when they're about tile-sized: re-rendering them at another size first and then
+     * scaling again on screen (as before) blurred them twice. Larger ones are shrunk once to the focused tile size;
+     * vectors and other drawables are drawn at that size.
+     */
+    private fun bannerBitmap(d: Drawable): Bitmap {
+        val bmp = (d as? BitmapDrawable)?.bitmap ?: return render(d, tileW, tileH)
+        return if (bmp.width <= tileW * 1.3f) bmp else Bitmap.createScaledBitmap(bmp, tileW, tileH, true)
     }
 
     /** Prefer the highest-density icon the app ships; the default one is often 48dp-sized and blurry on 4K. */

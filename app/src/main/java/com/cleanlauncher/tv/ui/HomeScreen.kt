@@ -11,9 +11,8 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -59,7 +58,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import com.cleanlauncher.tv.screensaver.DimLevel
+import com.cleanlauncher.tv.store.StoreManager
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -108,8 +111,9 @@ private val NoAutoScroll = object : BringIntoViewSpec {
 }
 
 /** Something outside the screen (the remote-key service) asked to open a panel. [seq] makes repeats distinct. */
-enum class OpenTarget { NavBar, Settings, Inputs }
-data class OpenRequest(val target: OpenTarget, val seq: Int)
+enum class OpenTarget { NavBar, Settings, Inputs, Store }
+/** [app]: for [OpenTarget.Store], an app page to open straight away. */
+data class OpenRequest(val target: OpenTarget, val seq: Int, val app: String? = null)
 
 /** What sits on top of the home grid. Only one at a time. */
 sealed interface Overlay {
@@ -120,6 +124,8 @@ sealed interface Overlay {
     data class Settings(val page: SettingsPage, val fromNav: Boolean) : Overlay
     /** The source switcher. */
     data class Inputs(val fromNav: Boolean) : Overlay
+    /** The App Store: its home page, or [app]'s page ([appFromHome]: Back returns to the store's home page). */
+    data class Store(val app: String?, val fromNav: Boolean, val appFromHome: Boolean = false) : Overlay
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -144,6 +150,7 @@ fun HomeScreen(
     var focusFirstOnClose by remember { mutableStateOf(false) }
     var wallpaper by remember { mutableStateOf(Backgrounds.byId(repository.backgroundId())) }
     var showNames by remember { mutableStateOf(repository.showNames()) }
+    var wallpaperDim by remember { mutableStateOf(repository.wallpaperDim()) }
     fun setWallpaper(w: Wallpaper) { wallpaper = w }
     val requesters = remember { HashMap<String, FocusRequester>() }
     fun requesterFor(key: String) = requesters.getOrPut(key) { FocusRequester() }
@@ -170,7 +177,14 @@ fun HomeScreen(
     val context = LocalContext.current
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { if (keepPanelsOnStop) keepPanelsOnStop = false else dismissPanels() }
+            if (event == Lifecycle.Event.ON_STOP) {
+                when {
+                    keepPanelsOnStop -> keepPanelsOnStop = false
+                    // The store's install/uninstall confirmation covers the screen; come back to the store after it.
+                    overlay is Overlay.Store && StoreManager.awaitingSystem -> {}
+                    else -> dismissPanels()
+                }
+            }
         }
         val screenOff = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) { keepPanelsOnStop = false; dismissPanels() }
@@ -203,7 +217,7 @@ fun HomeScreen(
         val target = if (focusedRow == 0) 0 else with(density) {
             (Dimens.ShelfHeight + Dimens.rowPitch(showNames) * focusedRow - Dimens.ScrolledRowTop).roundToPx()
         }
-        scroll.animateScrollTo(target, tween(480, easing = FastOutSlowInEasing))
+        scroll.animateScrollTo(target, tween(340, easing = Decelerate))
     }
 
     // Single-row mode: the focused app sits in the second slot (the first while at the start), so you always
@@ -212,7 +226,7 @@ fun HomeScreen(
     LaunchedEffect(focusedIndex, isRow) {
         if (!isRow) return@LaunchedEffect
         val target = with(density) { ((Dimens.TileWidth + Dimens.ColumnGap) * (focusedIndex - 1).coerceAtLeast(0)).roundToPx() }
-        rowScroll.animateScrollTo(target, tween(420, easing = FastOutSlowInEasing))
+        rowScroll.animateScrollTo(target, tween(300, easing = Decelerate))
     }
 
     fun endMove() {
@@ -225,6 +239,11 @@ fun HomeScreen(
         overlay = when (val o = overlay) {
             is Overlay.Search -> if (o.fromNav) Overlay.Nav else Overlay.None
             is Overlay.Inputs -> if (o.fromNav) Overlay.Nav else Overlay.None
+            is Overlay.Store -> when {
+                o.app != null && o.appFromHome -> o.copy(app = null)
+                o.fromNav -> Overlay.Nav
+                else -> Overlay.None
+            }
             is Overlay.Settings -> when {
                 o.page != SettingsPage.Root -> o.copy(page = o.page.parent ?: SettingsPage.Root)
                 o.fromNav -> Overlay.Nav
@@ -242,7 +261,9 @@ fun HomeScreen(
         if (movingKey != null) endMove()
         when {
             overlay != Overlay.None -> overlay = Overlay.None
-            focusedIndex != 0 || scroll.value != 0 || rowScroll.value != 0 -> focus(apps.first().key)
+            // Decided by focus alone: right after moving back to the first app its scroll is still animating home,
+            // and that must not count as "not at the start" (Home would then do nothing visible).
+            focusedIndex != 0 -> focus(apps.first().key)
             else -> overlay = Overlay.Nav
         }
     }
@@ -256,6 +277,7 @@ fun HomeScreen(
             OpenTarget.NavBar -> if (overlay == Overlay.Nav) Overlay.None else Overlay.Nav
             OpenTarget.Settings -> Overlay.Settings(SettingsPage.Root, fromNav = false)
             OpenTarget.Inputs -> if (overlay is Overlay.Inputs) Overlay.None else Overlay.Inputs(fromNav = false)
+            OpenTarget.Store -> Overlay.Store(app = request.app, fromNav = false)
         }
     }
 
@@ -290,6 +312,7 @@ fun HomeScreen(
         override fun deleteLayout(id: String) { repository.deleteLayout(id); layouts = repository.layouts() }
         override fun setHomeStyle(style: HomeStyle) { repository.setHomeStyle(style); reloadNow() }
         override fun setShowNames(show: Boolean) { repository.setShowNames(show); showNames = show }
+        override fun setWallpaperDim(level: DimLevel) { repository.setWallpaperDim(level); wallpaperDim = level }
         override fun startIntent(intent: Intent) {
             overlay = Overlay.None
             onStartIntent(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -310,7 +333,7 @@ fun HomeScreen(
     val glass = rememberGraphicsLayer()
     val dimmed = rememberGraphicsLayer()
     // Darkens the home screen behind any panel (drawn by recordInto, see there).
-    val dim = animateFloatAsState(if (overlay == Overlay.None) 0f else 0.45f, tween(260), label = "dim")
+    val dim = animateFloatAsState(if (overlay == Overlay.None) 0f else 0.45f, tween(200), label = "dim")
     val gridFocusable = overlay == Overlay.None
 
     // No background of its own: the wallpaper covers the screen (the window behind it is black). Every full-screen
@@ -352,7 +375,7 @@ fun HomeScreen(
                     true
                 },
         ) {
-            WallpaperLayer(wallpaper)
+            WallpaperLayer(wallpaper, wallpaperDim.amount)
 
             val tile: @Composable (AppEntry) -> Unit = { entry ->
                 AppTile(
@@ -395,18 +418,19 @@ fun HomeScreen(
             // panel every frame, which TV GPUs can't afford (and navbar -> Settings ran two at once).
 
             // Going from the navbar to a panel, the navbar just goes: one glass panel animating at a time.
-            val navExit = if (overlay == Overlay.None) slideOutHorizontally(tween(200)) { -it / 2 } else ExitTransition.None
+            val navExit = if (overlay == Overlay.None) slideOutHorizontally(tween(160)) { -it / 2 } else ExitTransition.None
             AnimatedVisibility(
                 visible = overlay == Overlay.Nav,
-                enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 500f)) { -it / 2 },
+                enter = slideInHorizontally(tween(240, easing = Decelerate)) { -it / 2 },
                 exit = navExit,
             ) {
                 NavBar(
-                    modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp).fadeAlpha(this, inMillis = 180, outMillis = 160),
+                    modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp).fadeAlpha(this, inMillis = 150, outMillis = 130),
                     pinned = data.pinned,
                     artwork = artwork,
                     onSearch = { overlay = Overlay.Search(fromNav = true) },
                     onInputs = { overlay = Overlay.Inputs(fromNav = true) },
+                    onStore = { StoreManager.search(""); overlay = Overlay.Store(app = null, fromNav = true) },
                     onHome = { focusFirstOnClose = true; overlay = Overlay.None },
                     onSettings = { overlay = Overlay.Settings(SettingsPage.Root, fromNav = true) },
                     onLaunch = { overlay = Overlay.None; onLaunch(it, null) },
@@ -414,8 +438,8 @@ fun HomeScreen(
                 )
             }
 
-            val panelEnter = scaleIn(tween(220), initialScale = 0.94f)
-            val panelExit = scaleOut(tween(140), targetScale = 0.96f)
+            val panelEnter = scaleIn(tween(180, easing = Decelerate), initialScale = 0.94f)
+            val panelExit = scaleOut(tween(120), targetScale = 0.96f)
             AnimatedVisibility(
                 visible = overlay is Overlay.Search,
                 enter = panelEnter,
@@ -423,7 +447,7 @@ fun HomeScreen(
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 SearchPanel(
-                    modifier = Modifier.fadeAlpha(this, inMillis = 180, outMillis = 140),
+                    modifier = Modifier.fadeAlpha(this, inMillis = 150, outMillis = 120),
                     apps = data.all,
                     artwork = artwork,
                     onLaunchApp = { overlay = Overlay.None; onLaunch(it, null) },
@@ -431,8 +455,10 @@ fun HomeScreen(
                         when (val t = hit.target) {
                             is SettingTarget.Launcher -> overlay = Overlay.Settings(t.page, fromNav = true)
                             is SettingTarget.System -> { overlay = Overlay.None; onStartIntent(t.intent) }
+                            SettingTarget.Store -> { StoreManager.search(""); overlay = Overlay.Store(app = null, fromNav = true) }
                         }
                     },
+                    onStoreSearch = { q -> StoreManager.search(q); overlay = Overlay.Store(app = null, fromNav = true) },
                 )
             }
 
@@ -443,10 +469,29 @@ fun HomeScreen(
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 InputsPanel(
-                    modifier = Modifier.fadeAlpha(this, inMillis = 180, outMillis = 140),
+                    modifier = Modifier.fadeAlpha(this, inMillis = 150, outMillis = 120),
                     lastInput = remember { repository.lastInput() },
                     onSwitch = settingsActions::switchInput,
                     onClose = ::closeOverlay,
+                )
+            }
+
+            val store = overlay as? Overlay.Store
+            AnimatedVisibility(
+                visible = store != null,
+                enter = panelEnter,
+                exit = panelExit,
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                // Keep showing the last page while the exit animation runs.
+                var app by remember { mutableStateOf<String?>(null) }
+                store?.let { app = it.app }
+                StorePanel(
+                    modifier = Modifier.fadeAlpha(this, inMillis = 150, outMillis = 120),
+                    app = app,
+                    onOpenApp = { pkg -> (overlay as? Overlay.Store)?.let { overlay = it.copy(app = pkg, appFromHome = true) } },
+                    onBack = ::closeOverlay,
+                    onStartIntent = { overlay = Overlay.None; onStartIntent(it) },
                 )
             }
 
@@ -461,11 +506,12 @@ fun HomeScreen(
                 var page by remember { mutableStateOf(SettingsPage.Root) }
                 settings?.let { page = it.page }
                 SettingsPanel(
-                    modifier = Modifier.fadeAlpha(this, inMillis = 180, outMillis = 140),
+                    modifier = Modifier.fadeAlpha(this, inMillis = 150, outMillis = 120),
                     page = page,
                     wallpaper = wallpaper,
                     home = data,
                     showNames = showNames,
+                    wallpaperDim = wallpaperDim,
                     layouts = layouts,
                     artwork = artwork,
                     actions = settingsActions,
@@ -506,7 +552,10 @@ fun HomeScreen(
 
 /** The chosen background, cross-faded on change, with a soft darkening toward the bottom rows. */
 @Composable
-private fun WallpaperLayer(wallpaper: Wallpaper) {
+private fun WallpaperLayer(wallpaper: Wallpaper, dim: Float) {
+    // Darkening is a colour filter on the wallpaper's own draw (no extra full-screen layer for the GPU to fill).
+    val dimAmount by animateFloatAsState(dim, tween(250), label = "wallpaperDim")
+    val filter = if (dimAmount <= 0.001f) null else (1f - dimAmount).let { ColorFilter.tint(Color(it, it, it), BlendMode.Modulate) }
     // Cross-fade without the full-screen offscreen copies Crossfade would make (see fadeAlpha).
     AnimatedContent(
         targetState = wallpaper,
@@ -518,8 +567,8 @@ private fun WallpaperLayer(wallpaper: Wallpaper) {
                 .fillMaxSize()
                 .fadeAlpha(this, inMillis = 500, outMillis = 500),
         ) {
-            if (w is Wallpaper.Image) WallpaperImage(w)
-            else Box(Modifier.fillMaxSize().drawBehind { drawRect(w.brush(size.width, size.height)) })
+            if (w is Wallpaper.Image) WallpaperImage(w, filter)
+            else Box(Modifier.fillMaxSize().drawBehind { drawRect(w.brush(size.width, size.height), colorFilter = filter) })
         }
     }
     // Only the lower half gets the darkening, so the top half isn't filled twice.
@@ -535,7 +584,7 @@ private fun WallpaperLayer(wallpaper: Wallpaper) {
 
 /** A photo background, decoded for this screen size and centre-cropped if its shape differs from the screen's. */
 @Composable
-private fun WallpaperImage(image: Wallpaper.Image) {
+private fun WallpaperImage(image: Wallpaper.Image, filter: ColorFilter?) {
     val context = LocalContext.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth
@@ -545,9 +594,9 @@ private fun WallpaperImage(image: Wallpaper.Image) {
         }
         val loaded = bitmap
         if (loaded != null) {
-            Image(loaded, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.High)
+            Image(loaded, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, colorFilter = filter)
         } else {
-            Box(Modifier.fillMaxSize().drawBehind { drawRect(image.brush(size.width, size.height)) }) // until it loads
+            Box(Modifier.fillMaxSize().drawBehind { drawRect(image.brush(size.width, size.height), colorFilter = filter) }) // until it loads
         }
     }
 }
@@ -647,8 +696,8 @@ private fun PageDots(count: Int, index: Int, modifier: Modifier = Modifier) {
             key(slot) {
                 val i = start + slot
                 val edge = (slot == 0 && start > 0) || (slot == window - 1 && end < count - 1)
-                val size by animateDpAsState(if (edge) 4.5.dp else 7.dp, tween(200), label = "dotSize")
-                val lit by animateFloatAsState(if (i == index) 1f else 0f, tween(200), label = "dotLit")
+                val size by animateDpAsState(if (edge) 4.5.dp else 7.dp, tween(160), label = "dotSize")
+                val lit by animateFloatAsState(if (i == index) 1f else 0f, tween(160), label = "dotLit")
                 Box(Modifier.size(7.dp), contentAlignment = Alignment.Center) {
                     Box(
                         Modifier
@@ -692,3 +741,5 @@ private fun Clock(modifier: Modifier = Modifier) {
     }
 }
 
+/** Starts fast and eases into place: motion begins on the first frame, so focus and panels feel immediate. */
+internal val Decelerate = CubicBezierEasing(0.2f, 0f, 0f, 1f)

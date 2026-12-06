@@ -68,6 +68,7 @@ import java.text.Normalizer
 sealed interface SettingTarget {
     data class Launcher(val page: SettingsPage) : SettingTarget
     class System(val intent: Intent) : SettingTarget
+    data object Store : SettingTarget
 }
 
 class SettingHit(val title: String, val keywords: String, val target: SettingTarget)
@@ -86,13 +87,13 @@ fun buildSettingHits(context: Context): List<SettingHit> {
     fun page(title: String, keywords: String, page: SettingsPage) = SettingHit(title, keywords, SettingTarget.Launcher(page))
     val launcher = listOf(
         page("Appearance", "appearance look style theme", SettingsPage.Appearance),
-        page("Background", "background wallpaper gradient color colour theme", SettingsPage.Background),
+        page("Background", "background wallpaper gradient color colour theme dim darken darker brightness", SettingsPage.Background),
         page("App Names", "app names labels titles text show hide", SettingsPage.Appearance),
         page("App Layout", "layout grid row single horizontal table style view", SettingsPage.Appearance),
         page("Apps on Home", "apps home show hide hidden visible toggle all", SettingsPage.HomeApps),
         page("Sort Apps", "sort order arrange name alphabetical installed recent most used launched", SettingsPage.Sort),
         page("Saved Layouts", "layouts save load profile preset home screen", SettingsPage.Layouts),
-        page("Screensaver", "screensaver screen saver dream idle timeout photos slideshow", SettingsPage.Screensaver),
+        page("Screensaver", "screensaver screen saver dream idle timeout photos slideshow dim dark brightness", SettingsPage.Screensaver),
         page("Screensaver Photo", "screensaver photo picture image single one choose pick", SettingsPage.ScreensaverPhoto),
         page("Inputs", "inputs source hdmi switch tv antenna cable console", SettingsPage.Inputs),
         page("Network & Internet", "wifi wi-fi ethernet internet network lan ip", SettingsPage.Network),
@@ -103,7 +104,8 @@ fun buildSettingHits(context: Context): List<SettingHit> {
         page("Accessibility", "accessibility captions subtitles contrast", SettingsPage.Accessibility),
         page("About", "about device info model version storage memory ip", SettingsPage.About),
     )
-    return launcher + system
+    val store = SettingHit("App Store", "app store play install update download get new apps uninstall", SettingTarget.Store)
+    return launcher + store + system
 }
 
 private fun normalize(s: String) =
@@ -129,6 +131,7 @@ fun SearchPanel(
     artwork: ArtworkLoader,
     onLaunchApp: (AppEntry) -> Unit,
     onSetting: (SettingHit) -> Unit,
+    onStoreSearch: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -154,7 +157,7 @@ fun SearchPanel(
     val firstResult = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     fun toResults() {
-        if (appHits.isEmpty() && settingHits.isEmpty()) return
+        if (q.isEmpty()) return
         keyboard?.hide()
         runCatching { firstResult.requestFocus() }
     }
@@ -166,8 +169,11 @@ fun SearchPanel(
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 when {
                     q.isEmpty() -> Label("Type to search your apps and settings.", 15.sp, Modifier.padding(horizontal = 14.dp), color = Palette.TextSecondary)
-                    appHits.isEmpty() && settingHits.isEmpty() ->
+                    appHits.isEmpty() && settingHits.isEmpty() -> {
                         Label("No results for “$query”", 15.sp, Modifier.padding(horizontal = 14.dp), color = Palette.TextSecondary)
+                        Spacer(Modifier.height(14.dp))
+                        StoreSearchRow(query, onStoreSearch, Modifier.focusRequester(firstResult))
+                    }
                     else -> {
                         if (appHits.isNotEmpty()) {
                             SectionLabel("Apps")
@@ -199,7 +205,9 @@ fun SearchPanel(
                                     trailingIcon = if (hit.target is SettingTarget.System) R.drawable.ic_open_external else R.drawable.ic_chevron,
                                 )
                             }
+                            Spacer(Modifier.height(14.dp))
                         }
+                        StoreSearchRow(query, onStoreSearch)
                     }
                 }
             }
@@ -212,8 +220,22 @@ fun SearchPanel(
     }
 }
 
+/** Hands the query to the App Store (Google Play). */
 @Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit, focus: FocusRequester, onDone: () -> Unit) {
+private fun StoreSearchRow(query: String, onStoreSearch: (String) -> Unit, modifier: Modifier = Modifier) {
+    SectionLabel("App Store")
+    Spacer(Modifier.height(6.dp))
+    PillRow("Search Google Play for “${query.trim()}”", { onStoreSearch(query.trim()) }, modifier, icon = R.drawable.ic_store, trailingIcon = R.drawable.ic_chevron)
+}
+
+@Composable
+internal fun SearchField(
+    query: String,
+    onQuery: (String) -> Unit,
+    focus: FocusRequester,
+    onDone: () -> Unit,
+    placeholder: String = "Search apps and settings",
+) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
     Row(
@@ -229,7 +251,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, focus: FocusRe
         Image(painterResource(R.drawable.ic_search), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Palette.TextSecondary))
         Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Label("Search apps and settings", 18.sp, color = Palette.TextSecondary)
+            if (query.isEmpty()) Label(placeholder, 18.sp, color = Palette.TextSecondary)
             BasicTextField(
                 value = query,
                 onValueChange = onQuery,
@@ -255,7 +277,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit, focus: FocusRe
 private fun SearchTile(app: AppEntry, artwork: ArtworkLoader, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val art = rememberArtwork(artwork, app)
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.1f else 1f, tween(160), label = "searchTileScale")
+    val scale by animateFloatAsState(if (focused) 1.1f else 1f, tween(120, easing = Decelerate), label = "searchTileScale")
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(112.dp)) {
         Box(
             modifier

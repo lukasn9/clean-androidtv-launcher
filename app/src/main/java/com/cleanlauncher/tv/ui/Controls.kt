@@ -38,6 +38,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -141,7 +144,7 @@ fun PillRow(
 /** iOS-style switch drawn inside a [PillRow]; the row handles the press. */
 @Composable
 fun ToggleSwitch(on: Boolean, focused: Boolean) {
-    val knob by animateDpAsState(if (on) 18.dp else 2.dp, tween(160), label = "toggleKnob")
+    val knob by animateDpAsState(if (on) 18.dp else 2.dp, tween(140, easing = Decelerate), label = "toggleKnob")
     Box(
         Modifier
             .size(38.dp, 22.dp)
@@ -309,6 +312,7 @@ fun Hairline(modifier: Modifier = Modifier) {
  * A settings row that opens a short list of choices right under it. OK on a choice selects it and folds the list;
  * Back, or moving focus to another row, folds it too.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun <T> DropdownRow(
     title: String,
@@ -331,10 +335,12 @@ fun <T> DropdownRow(
         open = false
         runCatching { header.requestFocus() }
     }
-    val turn by animateFloatAsState(if (open) -90f else 90f, tween(180), label = "dropdownChevron")
+    val turn by animateFloatAsState(if (open) -90f else 90f, tween(150), label = "dropdownChevron")
+    // Opened near the bottom of a page, the list unfolds below the visible area: scroll it into view.
+    val reveal = remember { BringIntoViewRequester() }
 
     Column(
-        Modifier.onPreviewKeyEvent {
+        Modifier.bringIntoViewRequester(reveal).onPreviewKeyEvent {
             if (open && it.key == Key.Back) { if (it.type == KeyEventType.KeyUp) fold(); true } else false
         },
     ) {
@@ -352,7 +358,7 @@ fun <T> DropdownRow(
             },
             enabled = enabled,
         )
-        AnimatedVisibility(open, enter = expandVertically(tween(180)) + fadeIn(), exit = shrinkVertically(tween(160)) + fadeOut()) {
+        AnimatedVisibility(open, enter = expandVertically(tween(150, easing = Decelerate)) + fadeIn(tween(150)), exit = shrinkVertically(tween(120)) + fadeOut(tween(120))) {
             Column(
                 Modifier
                     .padding(start = 18.dp, top = 2.dp, bottom = 4.dp)
@@ -371,7 +377,12 @@ fun <T> DropdownRow(
         }
     }
     LaunchedEffect(open) {
-        if (open) { withFrameNanos { }; runCatching { current.requestFocus() } }
+        if (open) {
+            withFrameNanos { }
+            runCatching { current.requestFocus() }
+            delay(160) // once the list has unfolded
+            runCatching { reveal.bringIntoView() }
+        }
     }
     LaunchedEffect(open, anyFocused) {
         if (open && !anyFocused) { delay(150); open = false }

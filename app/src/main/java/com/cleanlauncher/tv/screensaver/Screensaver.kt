@@ -11,8 +11,8 @@ import com.cleanlauncher.tv.Backgrounds
 import com.cleanlauncher.tv.ImageCategory
 import com.cleanlauncher.tv.Wallpaper
 
-/** An installed screensaver (Android "dream"). */
-class DreamOption(val component: ComponentName, val label: String)
+/** How strongly the photo screensaver is dimmed. */
+enum class DimLevel(val label: String, val amount: Float) { None("None", 0f), Low("Low", 0.3f), Medium("Medium", 0.5f), High("High", 0.7f) }
 
 /** A folder of screensaver photos in `assets/screensavers/`. [folder] null means every folder. */
 data class PhotoCollection(val folder: String?, val name: String)
@@ -40,21 +40,16 @@ class Screensaver(private val context: Context) {
     fun current(): ComponentName? =
         Settings.Secure.getString(resolver, KEY_COMPONENTS)?.split(',')?.firstOrNull()?.let(ComponentName::unflattenFromString)
 
-    fun setCurrent(component: ComponentName) = write { Settings.Secure.putString(resolver, KEY_COMPONENTS, component.flattenToString()) }
-
-    /** Installed screensavers, ours first. */
-    fun options(): List<DreamOption> {
-        val pm = context.packageManager
-        return pm.queryIntentServices(Intent(DreamService.SERVICE_INTERFACE), PackageManager.GET_META_DATA)
-            .map { ri ->
-                val si = ri.serviceInfo
-                val ours = si.packageName == context.packageName
-                DreamOption(ComponentName(si.packageName, si.name), if (ours) "Photos" else ri.loadLabel(pm).toString())
-            }
-            .sortedBy { it.component.packageName != context.packageName }
-    }
-
     val photoDream: ComponentName get() = ComponentName(context, PhotoDream::class.java)
+
+    /** Whether our Photos screensaver is the one the TV runs. It's the only one the launcher offers. */
+    fun photosOn(): Boolean = enabled() && current() == photoDream
+
+    /** On: makes Photos the TV's screensaver and switches screensavers on. Off: switches them off. */
+    fun setPhotosOn(on: Boolean) = write {
+        if (on) Settings.Secure.putString(resolver, KEY_COMPONENTS, photoDream.flattenToString())
+        Settings.Secure.putInt(resolver, KEY_ENABLED, if (on) 1 else 0)
+    }
 
     // --- Our photo screensaver ---
 
@@ -77,6 +72,12 @@ class Screensaver(private val context: Context) {
     fun photo(): String? = prefs.getString(KEY_PHOTO, null)?.takeIf { it in photoChoices().flatMap { c -> c.images.map { i -> i.asset } } }
 
     fun setPhoto(asset: String?) = prefs.edit().putString(KEY_PHOTO, asset).apply()
+
+    /** How much to darken the photos (and clock), e.g. for a dark room. */
+    fun dimLevel(): DimLevel = prefs.getString(KEY_DIM_LEVEL, null)?.let { runCatching { DimLevel.valueOf(it) }.getOrNull() } ?: DimLevel.None
+    fun setDimLevel(level: DimLevel) = prefs.edit().putString(KEY_DIM_LEVEL, level.name).apply()
+    /** 0 (not at all) to 1 (black). */
+    fun dimAmount(): Float = dimLevel().amount
 
     /**
      * Every photo the screensaver can show, by collection, with thumbnails: the screensaver photos, or the
@@ -116,11 +117,11 @@ class Screensaver(private val context: Context) {
     }
 
     /**
-     * Shows the selected screensaver now (whichever it is), through the TV's own "start screensaver" action.
-     * Null where the TV has no such action, or the screensaver is off (the action would put the TV to sleep).
+     * Starts the Photos screensaver for real, through the TV's own "start screensaver" action. Null where the TV
+     * has no such action, or Photos isn't the active screensaver (the action would start another one, or sleep).
      */
     fun startNowIntent(): Intent? =
-        Intent(ACTION_START_DREAM).takeIf { enabled() && it.resolveActivity(context.packageManager) != null }
+        Intent(ACTION_START_DREAM).takeIf { photosOn() && it.resolveActivity(context.packageManager) != null }
 
     private inline fun write(block: () -> Unit): Boolean =
         canChangeSystem && runCatching { block() }.isSuccess
@@ -133,6 +134,7 @@ class Screensaver(private val context: Context) {
         private const val KEY_COMPONENTS = "screensaver_components"
         private const val KEY_COLLECTION = "screensaverCollection"
         private const val KEY_PHOTO = "screensaverPhoto"
+        private const val KEY_DIM_LEVEL = "screensaverDimLevel"
         /** Android TV Settings' voice action for "start the screensaver" (DaydreamVoiceAction). */
         private const val ACTION_START_DREAM = "com.google.android.pano.action.SLEEP"
 

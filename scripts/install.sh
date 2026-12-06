@@ -5,6 +5,7 @@
 #        scripts/install.sh --stock-home switch the home screen back to Google TV
 #        scripts/install.sh --enable-keys  turn on the remote-key service (hold Home = navbar, Settings key = settings, Input key = inputs)
 #        scripts/install.sh --grant-settings  let launcher Settings change Android settings (screensaver, power, time...)
+#        scripts/install.sh --allow-installs  let the App Store install apps ("Install unknown apps" for the launcher)
 set -euo pipefail
 
 source "$(dirname "$0")/lib.sh"
@@ -47,6 +48,13 @@ if [[ "${1:-}" == "--grant-settings" ]]; then
   # One-time grant: lets launcher Settings change Android settings (screensaver, power, date & time, sounds, accessibility).
   "$ADB" shell pm grant com.cleanlauncher.tv android.permission.WRITE_SECURE_SETTINGS
   echo "Granted. Revoke with: adb shell pm revoke com.cleanlauncher.tv android.permission.WRITE_SECURE_SETTINGS"
+  exit 0
+fi
+
+if [[ "${1:-}" == "--allow-installs" ]]; then
+  # Same as Settings > Apps > Special app access > Install unknown apps > Clean Launcher. Each install still asks.
+  "$ADB" shell appops set com.cleanlauncher.tv REQUEST_INSTALL_PACKAGES allow
+  echo "Allowed. Undo with: adb shell appops set com.cleanlauncher.tv REQUEST_INSTALL_PACKAGES default"
   exit 0
 fi
 

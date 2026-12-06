@@ -24,7 +24,7 @@ import java.util.concurrent.Executors
  * Full-screen photo slideshow with a slow pan-and-zoom and a clock, for the screensaver and its preview.
  * Plain Views (no Compose) so the screensaver stays light. With no photos it drifts through the gradient presets.
  */
-class SlideshowView(context: Context, photos: List<String>) : FrameLayout(context) {
+class SlideshowView(context: Context, photos: List<String>, dim: Float = 0f) : FrameLayout(context) {
     private val queue = photos.shuffled()
     private val layers = arrayOf(ImageView(context), ImageView(context))
     private var front = 0
@@ -42,19 +42,23 @@ class SlideshowView(context: Context, photos: List<String>) : FrameLayout(contex
             it.alpha = 0f
             addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
-        // Darken the bottom-left corner so the clock reads on any photo.
+        // Darken the bottom-left corner so the clock reads on any photo. The dim setting darkens the whole screen
+        // through this same layer (no extra full-screen pass): black at the dim's alpha, the corner on top of that.
+        val top = (dim * 255).toInt().coerceIn(0, 255)
+        val bottom = (255 - (255 - top) * (255 - 0x8C) / 255).coerceIn(0, 255)
         addView(
             View(context).apply {
                 translationZ = 2f
                 outlineProvider = null
                 background = GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, 0x8C000000.toInt()),
+                    intArrayOf(Color.argb(top, 0, 0, 0), Color.argb(top, 0, 0, 0), Color.argb(bottom, 0, 0, 0)),
                 )
             },
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
-        addView(clock().apply { translationZ = 2f }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+        // The clock dims too, a little less than the photos so it stays readable.
+        addView(clock().apply { translationZ = 2f; alpha = 1f - dim * 0.6f }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
             val m = dp(56)
             setMargins(m, 0, m, dp(44))
         })

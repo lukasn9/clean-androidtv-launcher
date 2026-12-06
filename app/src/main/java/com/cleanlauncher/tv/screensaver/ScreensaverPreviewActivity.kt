@@ -15,7 +15,7 @@ class ScreensaverPreviewActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         Backgrounds.scan(this)
-        slideshow = SlideshowView(this, Screensaver(this).photos())
+        slideshow = Screensaver(this).let { SlideshowView(this, it.photos(), it.dimAmount()) }
         setContentView(slideshow)
     }
 

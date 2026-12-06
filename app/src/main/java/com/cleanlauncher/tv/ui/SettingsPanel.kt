@@ -56,7 +56,7 @@ import android.provider.Settings
 import androidx.compose.runtime.mutableIntStateOf
 import com.cleanlauncher.tv.ArtworkLoader
 import com.cleanlauncher.tv.HomeStyle
-import com.cleanlauncher.tv.screensaver.DreamOption
+import com.cleanlauncher.tv.screensaver.DimLevel
 import com.cleanlauncher.tv.screensaver.PhotoCollection
 import com.cleanlauncher.tv.screensaver.Screensaver
 import com.cleanlauncher.tv.Backgrounds
@@ -113,6 +113,7 @@ interface SettingsActions {
     fun deleteLayout(id: String)
     fun setHomeStyle(style: HomeStyle)
     fun setShowNames(show: Boolean)
+    fun setWallpaperDim(level: DimLevel)
     /** Leaves the launcher for another screen (Android's own settings pages). */
     fun startIntent(intent: Intent)
     fun previewScreensaver()
@@ -126,6 +127,7 @@ fun SettingsPanel(
     wallpaper: Wallpaper,
     home: HomeData,
     showNames: Boolean,
+    wallpaperDim: DimLevel,
     layouts: List<SavedLayout>,
     artwork: ArtworkLoader,
     actions: SettingsActions,
@@ -158,11 +160,11 @@ fun SettingsPanel(
                 transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(null) },
                 label = "settingsPage",
             ) {
-                Box(Modifier.fadeAlpha(this, inMillis = 200, outMillis = 200)) {
+                Box(Modifier.fadeAlpha(this, inMillis = 150, outMillis = 120)) {
                 val up = Modifier.focusProperties { this.up = backFocus }
                 when (it) {
                     SettingsPage.Root -> RootPage(home, cameFrom, up, actions)
-                    SettingsPage.Appearance -> AppearancePage(home, showNames, cameFrom, up, actions)
+                    SettingsPage.Appearance -> AppearancePage(home, showNames, wallpaperDim, cameFrom, up, actions)
                     SettingsPage.Background -> BackgroundPage(wallpaper, up, actions::selectWallpaper)
                     SettingsPage.HomeScreen -> HomeScreenPage(home, layouts, cameFrom, up, actions)
                     SettingsPage.HomeApps -> HomeAppsPage(home, artwork, up, actions)
@@ -227,8 +229,8 @@ private fun RootPage(home: HomeData, returningFrom: SettingsPage?, up: Modifier,
     val saverSummary by produceState(lastSaverSummary) {
         value = withContext(Dispatchers.IO) {
             val saver = Screensaver(context)
-            if (!saver.enabled()) "Off"
-            else saver.options().firstOrNull { it.component == saver.current() }?.label ?: "On"
+            if (!saver.photosOn()) "Off"
+            else "After ${Screensaver.timeoutLabel(saver.timeoutMs())}"
         }
         lastSaverSummary = value
     }
@@ -263,11 +265,12 @@ private fun RootPage(home: HomeData, returningFrom: SettingsPage?, up: Modifier,
 // --- Appearance ---
 
 @Composable
-private fun AppearancePage(home: HomeData, showNames: Boolean, returningFrom: SettingsPage?, up: Modifier, actions: SettingsActions) {
+private fun AppearancePage(home: HomeData, showNames: Boolean, dim: DimLevel, returningFrom: SettingsPage?, up: Modifier, actions: SettingsActions) {
     val rows = remember { PageRows() }
     val first = rows.req(SettingsPage.Background)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         PageRow(SettingsPage.Background, rows, actions, modifier = up)
+        DropdownRow("Background Dim", DimLevel.entries, dim, { it.label }, actions::setWallpaperDim)
         DropdownRow("App Layout", HomeStyle.entries, home.style, { it.label }, actions::setHomeStyle)
         PillRow("App Names", { actions.setShowNames(!showNames) }, trailing = { ToggleSwitch(showNames, it) })
     }
@@ -351,7 +354,7 @@ private fun Swatch(
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.12f else 1f, tween(160), label = "swatchScale")
+    val scale by animateFloatAsState(if (focused) 1.12f else 1f, tween(120, easing = Decelerate), label = "swatchScale")
     val shape = RoundedCornerShape(10.dp)
     val width = if (preset is Wallpaper.Image) 68.dp else 58.dp
     Box(
@@ -511,12 +514,12 @@ private fun ScreensaverPage(returningFromPhoto: Boolean, up: Modifier, actions: 
     val canWrite = remember { saver.canChangeSystem }
     val enabled = remember(version) { saver.enabled() }
     val timeout = remember(version) { saver.timeoutMs() }
-    val current = remember(version) { saver.current() }
-    // Package-manager and asset queries: off the main thread so the page opens without a hitch.
-    val options by produceState(emptyList<DreamOption>()) { value = withContext(Dispatchers.IO) { saver.options() } }
+    val on = remember(version) { saver.photosOn() }
+    // Asset queries: off the main thread so the page opens without a hitch.
     val collections by produceState<List<PhotoCollection>?>(null) { value = withContext(Dispatchers.IO) { saver.collections() } }
     var collection by remember { mutableStateOf(saver.collection()) }
     var photoChosen by remember { mutableStateOf(false) }
+    var dimLevel by remember { mutableStateOf(saver.dimLevel()) }
     LaunchedEffect(collection) { photoChosen = withContext(Dispatchers.IO) { saver.photo() != null } }
     val dreamSettings = remember {
         Intent(Settings.ACTION_DREAM_SETTINGS).takeIf { it.resolveActivity(context.packageManager) != null }
@@ -544,11 +547,19 @@ private fun ScreensaverPage(returningFromPhoto: Boolean, up: Modifier, actions: 
         }
         PillRow(
             "Screensaver",
-            { if (saver.setEnabled(!enabled)) version++ },
+            { if (saver.setPhotosOn(!on)) version++ },
             if (canWrite || dreamSettings == null) up.focusRequester(first) else Modifier,
-            trailing = { ToggleSwitch(enabled, it) },
+            trailing = { ToggleSwitch(on, it) },
             enabled = canWrite,
         )
+        if (enabled && !on) {
+            Label(
+                "Android is set to another screensaver. Turn this on to use Photos instead.",
+                13.sp,
+                Modifier.padding(start = 14.dp, top = 4.dp, bottom = 6.dp),
+                color = Palette.TextSecondary,
+            )
+        }
         DropdownRow(
             if (enabled) "Start after" else "Turn screen off after",
             (Screensaver.Timeouts + timeout).distinct().sorted(),
@@ -558,38 +569,28 @@ private fun ScreensaverPage(returningFromPhoto: Boolean, up: Modifier, actions: 
             enabled = canWrite,
         )
         Spacer(Modifier.height(14.dp))
-        if (enabled && options.isNotEmpty()) {
-            SectionLabel("Show")
+        // Photo options only matter while the screensaver is on.
+        if (on) {
+            SectionLabel("Photos")
             Spacer(Modifier.height(6.dp))
-            options.forEach { option ->
-                key(option.component) {
-                    PillRow(
-                        option.label,
-                        { if (saver.setCurrent(option.component)) version++ },
-                        trailingIcon = if (option.component == current) R.drawable.ic_check else null,
-                        enabled = canWrite,
-                    )
-                }
+            val found = collections
+            if (found != null && found.size > 1) {
+                DropdownRow("Collection", found, collection, { it.name }, { saver.setCollection(it); collection = it })
             }
-            Spacer(Modifier.height(14.dp))
+            PillRow(
+                "Photo",
+                { actions.openPage(SettingsPage.ScreensaverPhoto) },
+                Modifier.focusRequester(photoRow),
+                trailingText = if (photoChosen) "Single photo" else "Shuffle",
+                trailingIcon = R.drawable.ic_chevron,
+            )
+            // Darkens the photos and the clock.
+            DropdownRow("Dim", DimLevel.entries, dimLevel, { it.label }, { saver.setDimLevel(it); dimLevel = it })
         }
-        SectionLabel("Photos")
-        Spacer(Modifier.height(6.dp))
-        val found = collections
-        if (found != null && found.size > 1) {
-            DropdownRow("Collection", found, collection, { it.name }, { saver.setCollection(it); collection = it })
-        }
-        PillRow(
-            "Photo",
-            { actions.openPage(SettingsPage.ScreensaverPhoto) },
-            Modifier.focusRequester(photoRow),
-            trailingText = if (photoChosen) "Single photo" else "Shuffle",
-            trailingIcon = R.drawable.ic_chevron,
-        )
-        // Shows the screensaver that's actually selected (Photos, Colors…), when the TV allows starting it.
+        // The real screensaver where the TV can start it on demand, else the launcher's own preview of it.
         PillRow("Preview", actions::previewScreensaver, icon = R.drawable.ic_play)
     }
-    InitialFocus(if (returningFromPhoto) photoRow else first)
+    InitialFocus(if (returningFromPhoto && on) photoRow else first)
 }
 
 /** Pick one photo for the screensaver, or go back to shuffling the chosen collection. */

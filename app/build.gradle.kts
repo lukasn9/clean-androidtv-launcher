@@ -87,4 +87,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.core.ktx)
+    // Google Play catalog client (GPL-3.0): search, details and downloads for the App Store panel.
+    implementation(libs.gplayapi)
+    // Decodes the Brotli-compressed APK copies Google Play serves (MIT).
+    implementation(libs.brotli.dec)
 }

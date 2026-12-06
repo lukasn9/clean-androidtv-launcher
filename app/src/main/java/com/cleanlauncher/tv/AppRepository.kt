@@ -1,5 +1,6 @@
 package com.cleanlauncher.tv
 
+import com.cleanlauncher.tv.screensaver.DimLevel
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -30,7 +31,7 @@ enum class SortMode(val label: String) {
 }
 
 /** How apps are laid out on Home: the 5-column [Grid], or a single horizontally scrolling [Row]. */
-enum class HomeStyle(val label: String) { Grid("Grid"), Row("Single row") }
+enum class HomeStyle(val label: String) { Row("Single row"), Grid("Grid") }
 
 /** Everything the home screen needs from one load. */
 data class HomeData(
@@ -51,7 +52,7 @@ data class HomeData(
     val hiddenCount: Int get() = if (showAll) 0 else all.count { it.key in hidden }
 
     companion object {
-        val Empty = HomeData(emptyList(), emptySet(), false, SortMode.Custom, HomeStyle.Grid, emptyList(), emptyList())
+        val Empty = HomeData(emptyList(), emptySet(), false, SortMode.Custom, HomeStyle.Row, emptyList(), emptyList())
     }
 }
 
@@ -163,7 +164,7 @@ class AppRepository(private val context: Context) {
     // --- Layout style ---
 
     fun homeStyle(): HomeStyle =
-        prefs.getString(KEY_STYLE, null)?.let { runCatching { HomeStyle.valueOf(it) }.getOrNull() } ?: HomeStyle.Grid
+        prefs.getString(KEY_STYLE, null)?.let { runCatching { HomeStyle.valueOf(it) }.getOrNull() } ?: HomeStyle.Row
 
     fun setHomeStyle(style: HomeStyle) = prefs.edit().putString(KEY_STYLE, style.name).apply()
 
@@ -191,6 +192,12 @@ class AppRepository(private val context: Context) {
     fun backgroundId(): String? = prefs.getString(KEY_BACKGROUND, null)
 
     fun setBackgroundId(id: String) = prefs.edit().putString(KEY_BACKGROUND, id).apply()
+
+    /** How much the home background is darkened (the same levels as the screensaver's Dim). */
+    fun wallpaperDim(): DimLevel =
+        prefs.getString(KEY_WALLPAPER_DIM, null)?.let { runCatching { DimLevel.valueOf(it) }.getOrNull() } ?: DimLevel.None
+
+    fun setWallpaperDim(level: DimLevel) = prefs.edit().putString(KEY_WALLPAPER_DIM, level.name).apply()
 
     // --- Saved layouts ---
 
@@ -257,7 +264,7 @@ class AppRepository(private val context: Context) {
             hidden = strings("hidden").toSet(),
             showAll = optBoolean("showAll"),
             sort = runCatching { SortMode.valueOf(optString("sort")) }.getOrDefault(SortMode.Custom),
-            style = runCatching { HomeStyle.valueOf(optString("style")) }.getOrDefault(HomeStyle.Grid),
+            style = runCatching { HomeStyle.valueOf(optString("style")) }.getOrDefault(HomeStyle.Row),
             background = if (isNull("background")) null else optString("background"),
         )
     }
@@ -303,6 +310,7 @@ class AppRepository(private val context: Context) {
         const val KEY_LAST_INPUT = "lastInput"
         const val KEY_PINNED = "pinned"
         const val KEY_BACKGROUND = "background"
+        const val KEY_WALLPAPER_DIM = "wallpaperDim"
         const val KEY_LAYOUTS = "layouts"
         const val KEY_LAYOUT_SEQ = "layoutSeq"
         private val LayoutName = Regex("""Layout (\d+)""")

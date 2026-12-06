@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +17,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import android.media.tv.TvInputInfo
+import android.media.tv.TvInputManager
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,11 +58,27 @@ import kotlinx.coroutines.withContext
 /** Last list shown, so reopening the panel doesn't flash empty while the inputs are read again. */
 private var lastSources: List<TvSource>? = null
 
-/** Reads the TV's inputs off the main thread; null until the first read. */
+/**
+ * The TV's inputs, read off the main thread; null until the first read. Re-read whenever the TV reports a change
+ * (a device switched on or off, plugged in, renamed), so open panels update live.
+ */
 @Composable
 fun rememberTvSources(): List<TvSource>? {
     val context = LocalContext.current
-    val sources by produceState(lastSources) {
+    var changes by remember { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val manager = context.getSystemService(TvInputManager::class.java)
+        val callback = object : TvInputManager.TvInputCallback() {
+            override fun onInputStateChanged(inputId: String, state: Int) { changes++ }
+            override fun onInputAdded(inputId: String) { changes++ }
+            override fun onInputRemoved(inputId: String) { changes++ }
+            override fun onInputUpdated(inputId: String) { changes++ }
+            override fun onTvInputInfoUpdated(inputInfo: TvInputInfo) { changes++ }
+        }
+        runCatching { manager?.registerCallback(callback, Handler(Looper.getMainLooper())) }
+        onDispose { runCatching { manager?.unregisterCallback(callback) } }
+    }
+    val sources by produceState(lastSources, changes) {
         value = withContext(Dispatchers.IO) { TvInputs.list(context) }
         lastSources = value
     }
@@ -98,24 +118,33 @@ fun InputsPanel(
                     Modifier.padding(horizontal = 14.dp, vertical = 30.dp),
                     color = Palette.TextSecondary,
                 )
-                else -> Row(
-                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                // Up to 5 tiles per row; more inputs wrap into balanced rows (6 = 3 + 3, 7 = 4 + 3…).
+                else -> Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    list.forEachIndexed { i, source ->
-                        key(source.id) {
-                            InputTile(
-                                source,
-                                isLast = source.id == lastInput,
-                                onClick = { onSwitch(source) },
-                                modifier = Modifier
-                                    .focusProperties {
-                                        up = back
-                                        if (i == 0) left = FocusRequester.Cancel
-                                        if (i == list.lastIndex) right = FocusRequester.Cancel
-                                    }
-                                    .focusRequester(requesterFor(source.id)),
-                            )
+                    val rows = (list.size + MaxPerRow - 1) / MaxPerRow
+                    val perRow = (list.size + rows - 1) / rows
+                    list.chunked(perRow).forEachIndexed { r, row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            row.forEachIndexed { i, source ->
+                                key(source.id) {
+                                    InputTile(
+                                        source,
+                                        isLast = source.id == lastInput,
+                                        onClick = { onSwitch(source) },
+                                        modifier = Modifier
+                                            .focusProperties {
+                                                if (r == 0) up = back
+                                                // Left/Right stay in the row instead of wrapping to another one.
+                                                if (i == 0) left = FocusRequester.Cancel
+                                                if (i == row.lastIndex) right = FocusRequester.Cancel
+                                            }
+                                            .focusRequester(requesterFor(source.id)),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -135,13 +164,14 @@ fun InputsPanel(
     }
 }
 
+private const val MaxPerRow = 5
 private val InputTileWidth = 150.dp
 private val InputTileHeight = 84.dp
 
 @Composable
 private fun InputTile(source: TvSource, isLast: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.1f else 1f, tween(160), label = "inputScale")
+    val scale by animateFloatAsState(if (focused) 1.1f else 1f, tween(120, easing = Decelerate), label = "inputScale")
     val connected = source.state != TvSource.State.Disconnected
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
